@@ -1,0 +1,1 @@
+"""Tool package — base, registry, and tool implementations."""

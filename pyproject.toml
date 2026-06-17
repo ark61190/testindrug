@@ -1,0 +1,40 @@
+[project]
+name = "prime-drug-agent"
+version = "1.0.0"
+description = "Prime Drug Formulary AI Agent — FastAPI + LangGraph + DSPy + AWS Bedrock"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi[standard]>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.8.0",
+    "typing-extensions>=4.12.0",
+    "python-dotenv>=1.0.1",
+    "boto3>=1.34.0",
+    "requests>=2.32.0",
+    "dspy-ai>=2.4.17",
+    "httpx>=0.27.0",
+    "langchain>=1.2.15",
+    "langchain-core>=1.2.15",
+    "langchain-aws>=1.4.3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "httpx>=0.27.0",
+]
+
+[tool.uv]
+# Use system TLS certificates (trusts corporate CA/proxy cert)
+system-certs = true
+
+[[tool.uv.index]]
+# Corporate Nexus PyPI mirror — required for BCBS Alabama network
+url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple"
+default = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

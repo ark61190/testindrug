@@ -1,0 +1,385 @@
+"""
+MCP HTTP Client — Kong-aware, retry-equipped, correlation-ID-tagged.
+
+ALL tool invocations in this agent flow through this single module.
+
+Design:
+  - One `MCPClient` singleton (accessed via `get_mcp_client()`).
+  - Every request carries an `X-Correlation-Id` header for end-to-end tracing.
+  - Kong-specific headers (api key, consumer group) are injected when
+    `USE_KONG=true` via environment variables.
+  - Exponential back-off retry on transient HTTP errors (5xx, connection).
+  - Structured JSON logging on every call (tool name, latency, status).
+  - Response normalisation: unwraps the MCP envelope
+    `{"isError": false, "content": [{"type": "text", "text": "<json>"}]}`
+    into a plain Python dict.
+
+Environment variables consumed (see config.py and .env.example):
+  USE_KONG            = true | false  (default: false)
+  KONG_BASE_URL       = https://kong.example.com
+  KONG_API_KEY        = <key injected as apikey header>
+  MCP_BASE_URL        = http://localhost:8080  (direct, no Kong)
+  MCP_TOOL_PATH       = /prime-drug-rest-api/mcp/tools/call   (default)
+  MCP_REQUEST_TIMEOUT = 20   (seconds, default)
+  MCP_MAX_RETRIES     = 3    (default)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from functools import lru_cache
+from typing import Any, Type
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+from pydantic import BaseModel, Field, create_model
+from langchain_core.tools import BaseTool
+
+from app.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+_DEFAULT_TIMEOUT      = 20   # seconds
+_DEFAULT_MAX_RETRIES  = 3
+_RETRY_BACKOFF_FACTOR = 0.5
+_RETRY_STATUS_CODES   = (429, 500, 502, 503, 504)
+
+_MCP_TOOLS_LIST_PATH = "/tools/list"
+_MCP_TOOLS_CALL_PATH = "/tools/call"
+
+# MCP Server URLs:
+#   Direct : http://bclrsalappd1003:8080/prime-drug-rest-api/mcp
+#   Kong   : https://apidev.bcbsal.org/prime-drug/mcp
+
+
+# ---------------------------------------------------------------------------
+# LangChain tool wrapper — one instance per MCP-discovered tool
+# ---------------------------------------------------------------------------
+
+class _GenericArgs(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+def _json_type_to_python(json_type: str) -> type:
+    return {"string": str, "integer": int, "number": float,
+            "boolean": bool, "array": list, "object": dict}.get(json_type, str)
+
+
+def _make_args_model(tool_name: str, input_schema: dict) -> Type[BaseModel]:
+    props    = input_schema.get("properties", {})
+    required = input_schema.get("required", [])
+    fields: dict[str, Any] = {}
+    for prop, schema in props.items():
+        py_type = _json_type_to_python(schema.get("type", "string"))
+        desc    = schema.get("description", prop)
+        if prop in required:
+            fields[prop] = (py_type, Field(..., description=desc))
+        else:
+            fields[prop] = (py_type | None, Field(default=schema.get("default"), description=desc))
+    return create_model(f"{tool_name.title().replace('_','')}Args", **fields) if fields else _GenericArgs
+
+
+class MCPLangChainTool(BaseTool):
+    """LangChain BaseTool that forwards calls to one MCP server tool."""
+
+    name: str
+    description: str
+    args_schema: Type[BaseModel] = _GenericArgs
+
+    class Config:
+        arbitrary_types_allowed = True
+
+    def __init__(self, *, client: "MCPClient", tool_def: dict, **kwargs):
+        schema = tool_def.get("inputSchema") or tool_def.get("input_schema") or {}
+        super().__init__(
+            name        = tool_def["name"],
+            description = tool_def.get("description", tool_def["name"]),
+            args_schema = _make_args_model(tool_def["name"], schema),
+            **kwargs,
+        )
+        object.__setattr__(self, "_mcp_client", client)
+
+    def _run(self, **kwargs: Any) -> dict[str, Any]:
+        client: MCPClient = object.__getattribute__(self, "_mcp_client")
+        return client.call_tool(self.name, kwargs)
+
+    async def _arun(self, **kwargs: Any) -> dict[str, Any]:
+        return self._run(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# MCPClient
+# ---------------------------------------------------------------------------
+
+class MCPClient:
+    """
+    Thread-safe HTTP client for the Kong-exposed MCP tool endpoints.
+
+    Usage::
+
+        client = get_mcp_client()
+        result = client.call_tool("search_drugs", {"name": "lipitor", "serviceType": "O65"})
+
+    The returned ``result`` is always a plain dict parsed from the tool's
+    JSON response body — never the MCP envelope.
+
+    Raises:
+        MCPToolError   : tool-level error (``isError: true`` in response)
+        MCPNetworkError: unrecoverable HTTP / connection error
+        MCPParseError  : response body could not be decoded
+    """
+
+    def __init__(self) -> None:
+        settings = get_settings()
+
+        self._base_url     = settings.tool_base_url.rstrip("/")
+        self._timeout      = settings.mcp_request_timeout
+        self._use_kong     = settings.use_kong
+        self._kong_api_key = settings.kong_api_key
+
+        self._session = self._build_session(settings.mcp_max_retries)
+        self._tool_defs:      list[dict]                  = []
+        self._lc_tools_cache: list[MCPLangChainTool] | None = None
+
+        logger.info(
+            "MCPClient initialised: base_url=%s  use_kong=%s  timeout=%s  retries=%s",
+            self._base_url, self._use_kong, self._timeout, settings.mcp_max_retries,
+        )
+
+    # ------------------------------------------------------------------
+    # Tool discovery
+    # ------------------------------------------------------------------
+
+    def discover_tools(self, force: bool = False) -> list[dict]:
+        """Fetch /tools/list from the MCP server and cache the definitions."""
+        if self._tool_defs and not force:
+            return self._tool_defs
+
+        url     = f"{self._base_url}{_MCP_TOOLS_LIST_PATH}"
+        cid     = str(uuid.uuid4())
+        headers = self._build_headers(cid)
+        logger.info("[mcp_client] discovering tools from %s  cid=%s", url, cid)
+        try:
+            resp = self._session.get(url, headers=headers, timeout=self._timeout)
+            resp.raise_for_status()
+            body = resp.json()
+        except Exception as exc:
+            raise MCPNetworkError(f"Failed to discover MCP tools from {url}: {exc}") from exc
+
+        tools = body.get("tools", body if isinstance(body, list) else [])
+        self._tool_defs      = tools
+        self._lc_tools_cache = None
+        logger.info("[mcp_client] discovered %d tool(s): %s",
+                    len(tools), [t.get("name") for t in tools])
+        return tools
+
+    def langchain_tools(self) -> list[MCPLangChainTool]:
+        """Return all MCP tools as LangChain BaseTool instances (cached)."""
+        if self._lc_tools_cache is not None:
+            return self._lc_tools_cache
+        self._lc_tools_cache = [
+            MCPLangChainTool(client=self, tool_def=td) for td in self.discover_tools()
+        ]
+        logger.info("[mcp_client] built %d LangChain tool(s): %s",
+                    len(self._lc_tools_cache), [t.name for t in self._lc_tools_cache])
+        return self._lc_tools_cache
+
+    def tool_names(self) -> list[str]:
+        return [t.get("name", "") for t in self.discover_tools()]
+
+    def tool_definitions(self) -> list[dict]:
+        return self.discover_tools()
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Invoke an MCP tool through Kong (or directly) and return the
+        unwrapped result dict.
+
+        Args:
+            tool_name     : MCP tool name, e.g. ``"search_drugs"``
+            arguments     : tool argument dict (passed as ``arguments`` in payload)
+            correlation_id: optional trace ID; auto-generated when not supplied
+
+        Returns:
+            Parsed JSON dict from the tool response (MCP envelope stripped).
+
+        Raises:
+            MCPToolError, MCPNetworkError, MCPParseError
+        """
+        cid     = correlation_id or str(uuid.uuid4())
+        url     = f"{self._base_url}{_MCP_TOOLS_CALL_PATH}"
+        payload = {"name": tool_name, "arguments": arguments}
+        headers = self._build_headers(cid)
+
+        logger.info(
+            "[mcp_client] call tool=%s  cid=%s  url=%s  args=%s",
+            tool_name, cid, url, arguments,
+        )
+
+        t0 = time.monotonic()
+        try:
+            response = self._session.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=self._timeout,
+            )
+            elapsed_ms = round((time.monotonic() - t0) * 1000)
+
+            logger.info(
+                "[mcp_client] response tool=%s  status=%d  elapsed_ms=%d  cid=%s",
+                tool_name, response.status_code, elapsed_ms, cid,
+            )
+
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            raise MCPNetworkError(
+                f"HTTP {exc.response.status_code} calling tool '{tool_name}': {exc}"
+            ) from exc
+        except requests.ConnectionError as exc:
+            raise MCPNetworkError(
+                f"Connection error calling tool '{tool_name}': {exc}"
+            ) from exc
+        except requests.Timeout as exc:
+            raise MCPNetworkError(
+                f"Timeout calling tool '{tool_name}' after {self._timeout}s"
+            ) from exc
+
+        return self._unwrap_response(tool_name, response, cid)
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _build_headers(self, correlation_id: str) -> dict[str, str]:
+        headers = {
+            "Content-Type":    "application/json",
+            "Accept":          "application/json",
+            "X-Correlation-Id": correlation_id,
+        }
+        if self._use_kong and self._kong_api_key:
+            # Kong's key-auth plugin reads the ``apikey`` header by default.
+            # Override KONG_API_KEY_HEADER in env if your Kong uses a different name.
+            headers[get_settings().kong_api_key_header] = self._kong_api_key
+            logger.debug("[mcp_client] Kong api key header injected  cid=%s", correlation_id)
+        return headers
+
+    @staticmethod
+    def _build_session(max_retries: int) -> requests.Session:
+        session = requests.Session()
+        retry = Retry(
+            total            = max_retries,
+            backoff_factor   = _RETRY_BACKOFF_FACTOR,
+            status_forcelist = _RETRY_STATUS_CODES,
+            allowed_methods  = ["GET", "POST"],
+            raise_on_status  = False,
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        session.mount("http://",  adapter)
+        session.mount("https://", adapter)
+        return session
+
+    @staticmethod
+    def _unwrap_response(
+        tool_name: str, response: requests.Response, cid: str
+    ) -> dict[str, Any]:
+        """
+        Unwrap the MCP envelope::
+
+            {
+              "isError": false,
+              "content": [{"type": "text", "text": "<json-string>"}]
+            }
+
+        Returns the parsed inner JSON dict.
+        """
+        try:
+            envelope: dict = response.json()
+        except Exception as exc:
+            raise MCPParseError(
+                f"Non-JSON response from tool '{tool_name}'  cid={cid}: {exc}"
+            ) from exc
+
+        if envelope.get("isError"):
+            content = envelope.get("content") or [{}]
+            error_text = content[0].get("text", "Unknown MCP error")
+            logger.error(
+                "[mcp_client] tool error tool=%s  cid=%s  error=%s",
+                tool_name, cid, error_text,
+            )
+            raise MCPToolError(f"Tool '{tool_name}' returned error: {error_text}")
+
+        content = envelope.get("content") or []
+        if not content:
+            raise MCPParseError(
+                f"Empty content array in MCP response for tool '{tool_name}'  cid={cid}"
+            )
+
+        text_entry = content[0]
+        raw_text   = text_entry.get("text", "")
+        if not raw_text:
+            raise MCPParseError(
+                f"Empty text field in MCP response for tool '{tool_name}'  cid={cid}"
+            )
+
+        try:
+            result: dict[str, Any] = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise MCPParseError(
+                f"Could not parse JSON from tool '{tool_name}' response  cid={cid}: {exc}"
+            ) from exc
+
+        logger.debug(
+            "[mcp_client] parsed result tool=%s  keys=%s  cid=%s",
+            tool_name, list(result.keys()), cid,
+        )
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Custom exceptions
+# ---------------------------------------------------------------------------
+
+class MCPError(Exception):
+    """Base class for all MCP client errors."""
+
+
+class MCPToolError(MCPError):
+    """The MCP server returned isError=true (tool-level business error)."""
+
+
+class MCPNetworkError(MCPError):
+    """Unrecoverable HTTP / connection / timeout error."""
+
+
+class MCPParseError(MCPError):
+    """Response body could not be decoded or unwrapped."""
+
+
+# ---------------------------------------------------------------------------
+# Singleton accessor
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def get_mcp_client() -> MCPClient:
+    """Return the process-level MCPClient singleton."""
+    return MCPClient()
