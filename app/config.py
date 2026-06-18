@@ -104,6 +104,7 @@ class Settings:
             == "true"
         )
         self.langsmith_tracing: bool = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
+        self.agentic_max_tool_rounds: int = int(os.getenv("AGENTIC_MAX_TOOL_ROUNDS", "4"))
 
     @property
     def tool_base_url(self) -> str:

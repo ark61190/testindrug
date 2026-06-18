@@ -1,7 +1,7 @@
 [project]
 name = "prime-drug-agent"
 version = "1.0.0"
-description = "Prime Drug Formulary AI Agent — FastAPI + LangGraph + DSPy + AWS Bedrock"
+description = "Prime Drug Formulary AI Agent — FastAPI + DSPy + AWS Bedrock"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

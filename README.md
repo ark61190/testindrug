@@ -124,14 +124,12 @@ app/
   main.py                      FastAPI app factory
   agent/
     orchestrator.py            Central sub-agent turn boundary
+    agentic_workflow.py        DSPy plan/execute/respond loop
     formulary_planner.py       Structured MCP tool planning
   dspy_programs/
     signatures.py              Compact DSPy signatures
     modules.py                 Modular DSPy programs
     optimizers.py              DSPy optimizer hooks
-  graph/
-    workflow.py                Legacy-compatible sequential workflow
-    state.py                   Agent state schema
   llm/
     base.py                    LLM provider contracts
     bedrock.py                 Bedrock provider
@@ -170,13 +168,7 @@ cp .env.example .env
 Edit `.env`, then run:
 
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-or:
-
-```bash
-python run.py
+fastapi dev service.py
 ```
 
 Open:
@@ -211,6 +203,7 @@ Open:
 | `U65_FALLBACK_PHARMACY_NPI` | Optional dev-only U65 fallback NPI; leave blank in production |
 | `ENABLE_DIRECT_TOOL_ENDPOINT` | Enable `/tools/call` for local/admin testing |
 | `LANGSMITH_TRACING` | Enables tracing correlation when configured |
+| `AGENTIC_MAX_TOOL_ROUNDS` | Maximum DSPy tool-planning/execution rounds per turn |
 | `LOG_LEVEL` | Logging level |
 | `APP_ENV` | Runtime environment |
 

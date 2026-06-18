@@ -107,9 +107,18 @@ class ClinicalQuestionAnsweringSignature(dspy.Signature):
 
 class ToolSelectionSignature(dspy.Signature):
     intent: str = dspy.InputField(desc="Current intent label.")
-    context_json: str = dspy.InputField(desc="Compressed context JSON.")
-    capabilities_json: str = dspy.InputField(desc="Available MCP capability metadata JSON.")
-    tool_plan_json: str = dspy.OutputField(desc="JSON tool calls with arguments, rationale, and confidence.")
+    context_json: str = dspy.InputField(
+        desc="JSON with user message, session context, memory, retrieved context, and prior tool results."
+    )
+    capabilities_json: str = dspy.InputField(
+        desc="JSON array of MCP tools with names, descriptions, schemas, output contracts, examples, and display hints."
+    )
+    tool_plan_json: str = dspy.OutputField(
+        desc=(
+            "JSON object: {calls:[{tool,args,rationale,confidence}], clarification:{needed,question}, "
+            "done:boolean}. Use only tools from capabilities_json and only arguments supported by inputSchema."
+        )
+    )
 
 
 class ToolExecutionPlanningSignature(dspy.Signature):
@@ -126,7 +135,12 @@ class ResponseGenerationSignature(dspy.Signature):
     tool_results_json: str = dspy.InputField(desc="Approved MCP tool outputs JSON.")
     citations_json: str = dspy.InputField(desc="Citation metadata JSON.")
     answer: str = dspy.OutputField(desc="Final grounded answer.")
-    response_metadata_json: str = dspy.OutputField(desc="JSON next steps, citations, and confidence.")
+    response_metadata_json: str = dspy.OutputField(
+        desc=(
+            "JSON object with suggested_next_steps, response_options, ui_state, confidence, citations, "
+            "and session_context_updates. response_options must be derived from tool outputs when available."
+        )
+    )
 
 
 class FollowUpQuestionGenerationSignature(dspy.Signature):

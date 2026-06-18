@@ -4,7 +4,7 @@ Date: 2026-06-17
 
 ## Executive Summary
 
-The current application is a compact FastAPI formulary chat service that already uses AWS Bedrock through DSPy and dynamically discovers MCP tools from the Java `prime-drug-rest-api` server. It is functional, but it is not yet a production-grade agentic platform. The implementation is concentrated in a few large modules, especially `app/graph/workflow.py` and `app/dspy_modules.py`, which combine orchestration, domain state transitions, prompt instructions, tool execution, UI option formatting, fallback behavior, and response composition.
+The current application is a FastAPI formulary chat sub-agent that uses AWS Bedrock through DSPy and dynamically discovers MCP tools from the Java `prime-drug-rest-api` server. The previous heavyweight Python workflow has been removed from the API path. The app now routes chat turns through `AgentOrchestrator`, which delegates reasoning, tool planning, and response synthesis to a DSPy-owned agentic loop.
 
 The safest migration path is incremental: keep the working formulary flow intact, then add platform boundaries around it. The first production-grade boundary should be a central agent orchestrator that owns session state, tracing, memory access, DSPy reasoning, MCP execution, and response shaping. UI and API layers should call that orchestrator only. Tool calls should go through a capability registry, and direct tool invocation endpoints should be gated or removed from public surfaces.
 
@@ -15,8 +15,7 @@ This app is intended to operate as a sub-agent under a larger orchestrator chatb
 ### Runtime Entry Points
 
 - `app/main.py` is the canonical FastAPI application factory.
-- `run.py` starts `uvicorn` against `app.main:app`.
-- `service.py` is a compatibility shim so `fastapi dev service.py` and `uvicorn service:app` still work without maintaining a second FastAPI app.
+- `service.py` is the FastAPI CLI entrypoint; start locally with `fastapi dev service.py`.
 - `app/routers/chat.py` defines the UI chat router with its in-memory `_sessions` and `_history`.
 - `app/routers/health.py` defines a health router.
 - Tests import `app.main.create_app`.
@@ -31,21 +30,17 @@ flowchart TD
     Agent --> Memory["Memory store"]
     Agent --> RAG["Knowledge retriever"]
     Agent --> Trace["Trace context"]
-    Agent --> WF["compiled_workflow.invoke"]
-    WF --> ORCH["orchestrate()"]
-    ORCH --> DSPyIntent["DSPy IntentClassifier"]
-    ORCH --> DSPyRouter["DSPy ToolRouter or MultiDrugExtractor"]
-    ORCH --> Exec{"Tool calls?"}
-    Exec -->|yes| Tools["execute_tools()"]
-    Tools --> Registry["ToolRegistry"]
+    Agent --> DSPyIntent["DSPy IntentParser"]
+    Agent --> DSPyContext["DSPy ContextBuilder"]
+    Agent --> DSPyPlanner["DSPy ToolPlanner"]
+    DSPyPlanner --> DSPyExecPlan["DSPy ToolExecutionPlanner"]
+    DSPyExecPlan --> Exec{"MCP calls?"}
+    Exec -->|yes| Registry["ToolRegistry"]
     Registry --> MCPClient["MCPClient"]
     MCPClient --> MCP["Java MCP server /tools/call"]
-    Tools --> Normalize["normalize_results()"]
-    Normalize --> InlineTools["Inline ToolRegistry.execute calls"]
-    InlineTools --> MCPClient
-    Normalize --> Compose["compose_answer()"]
-    Exec -->|no| Compose
-    Compose --> DSPyAnswer["DSPy AnswerComposer"]
+    Registry --> DSPyPlanner
+    Exec -->|no| DSPyAnswer["DSPy ResponseSynthesizer"]
+    DSPyPlanner --> DSPyAnswer
     DSPyAnswer --> API
     API --> UI
 ```
@@ -54,7 +49,7 @@ flowchart TD
 
 - UI: `chat_ui/index.html`, static JavaScript and CSS.
 - API/session: `app/main.py`, `service.py` compatibility shim, and `app/routers/chat.py`.
-- Orchestration: `app/graph/workflow.py`, now a pure Python sequential pipeline despite several LangGraph references.
+- Orchestration: `app/agent/orchestrator.py` and `app/agent/agentic_workflow.py`.
 - DSPy: `app/dspy_modules.py`, using `dspy.Signature` and `dspy.ChainOfThought`.
 - Bedrock: `app/bedrock_client.py` and `app/dspy_bedrock.py`.
 - MCP tools: `app/mcp_client.py` and `app/tools/registry.py`.
@@ -66,19 +61,19 @@ flowchart TD
 1. The chat UI starts with `GET /prime-drug-rest-api/druglookup/chat/start`.
 2. The user sends `{message, session_context}` to `POST /prime-drug-rest-api/druglookup/chat`.
 3. The API restores or creates an in-memory session keyed by `X-Session-Id`.
-4. The API builds an `AgentState` dict and calls `compiled_workflow.invoke`.
-5. `orchestrate()` enriches context from UI patterns, classifies intent through DSPy, extracts multi-drug requests, and creates selected tool calls.
-6. `execute_tools()` calls `ToolRegistry.execute`, which forwards to MCP over HTTP.
-7. `normalize_results()` merges tool results into session state, builds UI options, and sometimes performs additional inline tool calls.
-8. `compose_answer()` uses DSPy to generate a final answer from tool results.
-9. The API persists selected fields back to the in-memory session and returns reply, options, step, context, tool summaries, and errors.
+4. The API builds a compact state envelope and calls `AgentOrchestrator.handle_turn()`.
+5. The orchestrator loads memory, retrieves knowledge context, and invokes `DSPyAgenticWorkflow`.
+6. DSPy classifies intent, builds context, selects MCP capabilities from enriched tool metadata, and prepares executable tool calls.
+7. `ToolRegistry.invoke_many()` executes approved MCP calls and returns result envelopes.
+8. DSPy receives prior tool results for additional planning rounds, then `ResponseSynthesizer` generates the final answer and UI metadata.
+9. The API persists the updated session context and returns reply, options, UI state, context, tool summaries, and errors.
 
 ## Strengths
 
 - MCP tools are discovered dynamically from `/tools/list`.
 - MCP HTTP calls include correlation IDs, retry behavior, timeout handling, Kong header support, and envelope unwrapping.
 - Bedrock access is centralized enough that DSPy traffic goes through one adapter.
-- The existing DSPy modules cover intent classification, tool routing, extraction, plan matching, follow-up classification, answer composition, and transition composition.
+- DSPy programs cover intent classification, context building, tool planning, execution planning, and response synthesis.
 - The plan-type gate isolates some critical U65/O65 rules.
 - The UI already supports multi-step state, pharmacy selection, drug selection tables, and session echoing.
 
@@ -93,30 +88,26 @@ flowchart TD
 
 ### 2. Hardcoded Tool Routing Logic
 
-- `AVAILABLE_TOOLS` is static and limited to five names.
-- `SelectToolsSignature` hardcodes tool names, schemas, routing order, examples, and argument names.
-- `orchestrate()` still creates `search_drugs` calls directly for drug search.
-- `execute_tools()` patches `check_drug_coverage` arguments directly.
-- `normalize_results()` makes inline `get_plans` and `check_drug_coverage` calls.
+- Legacy compatibility signatures in `app/dspy_modules.py` still contain older prompt text and should be retired once parity evaluation is complete.
+- Java MCP tool descriptions still include step-oriented wording; the Python registry now enriches them for the LLM, but the source tool server should also expose capability-first metadata.
 
 ### 3. Hardcoded Workflows
 
-- `app/graph/workflow.py` remains a large sequential workflow with fixed node order.
-- Dead legacy routing blocks have been removed, but routing, normalization, and response state still live in the same module.
-- Conversation steps are string constants shared across UI and orchestration.
-- `normalize_results()` controls branching and next tool execution, so orchestration is split across nodes.
+- The heavyweight Python workflow has been removed.
+- Remaining deterministic logic should stay limited to transport validation, tool-name validation, and security policy enforcement.
+- Future work should evaluate DSPy planning quality against production scenarios before deleting legacy prompt modules.
 
 ### 4. Duplicate Business Logic
 
 - `service.py` has been reduced to a compatibility shim.
 - Architecture docs must stay synchronized as the legacy workflow is reduced.
-- Pharmacy, plan, drug, and coverage selection behavior appears in multiple helper blocks.
+- Some legacy DSPy compatibility modules still duplicate behavior now owned by `app/dspy_programs/`.
 
 ### 5. Tight Coupling
 
-- UI option shapes are built inside `workflow.py`.
-- Workflow nodes directly import and instantiate `ToolRegistry`.
-- The router knows internal workflow state keys.
+- UI option shapes are produced as DSPy response metadata from tool outputs.
+- Tool execution goes through the capability registry boundary.
+- The router no longer imports graph workflow internals.
 - Session memory, UI step state, domain state, and agent state are a shared mutable dict rather than explicit models.
 
 ### 6. Poor Prompt Management
@@ -128,14 +119,13 @@ flowchart TD
 ### 7. Direct Tool Invocation
 
 - Public `/tools/call` invokes MCP tools directly through `ToolRegistry`.
-- Workflow code invokes tools from multiple places instead of a single execution service.
+- Tool execution is centralized in `ToolRegistry`.
 - Inline calls inside normalization bypass any centralized planning, tracing, authorization, or policy enforcement.
 
 ### 8. Missing Orchestration Layer
 
-- There is no central application service named as an agent orchestrator.
-- The workflow object is called directly by API code.
-- No sub-agent contract exists for a parent orchestrator chatbot.
+- `AgentOrchestrator` now provides the sub-agent turn boundary.
+- The structured `/chat` endpoint can be used by a parent orchestrator chatbot.
 
 ### 9. Missing Memory/Context Management
 
@@ -326,8 +316,6 @@ prime-drug-agent/
       plan.py
       coverage.py
       pharmacy.py
-    graph/
-      legacy_workflow.py
   docs/
     architecture-assessment.md
   tests/
@@ -337,16 +325,16 @@ prime-drug-agent/
 
 ### Phase 1 - Stabilize Boundaries
 
-1. Add `app/main.py` with a proper FastAPI app factory and lifespan startup.
-2. Add an `AgentOrchestrator` class that wraps the current workflow behind `handle_turn()`.
-3. Update routers to call the orchestrator instead of `compiled_workflow` directly.
-4. Keep the current workflow as legacy-compatible implementation.
-5. Add typed turn input/output models for sub-agent integration.
+1. `app/main.py` provides the FastAPI app factory and lifespan startup.
+2. `AgentOrchestrator` is the sub-agent turn boundary.
+3. Routers call the orchestrator and no longer import graph workflow internals.
+4. `DSPyAgenticWorkflow` owns intent, context, tool planning, execution planning, and response generation.
+5. Continue hardening typed turn input/output models for sub-agent integration.
 
 ### Phase 2 - Tool Capability Layer
 
 1. Extend `ToolRegistry` with metadata, health checks, dynamic refresh, and a single `invoke()` method.
-2. Move all direct `ToolRegistry.execute` calls out of normalization into a tool execution service.
+2. Keep tool execution centralized through `ToolRegistry.invoke()` / `invoke_many()`.
 3. Add tool authorization hooks and deny public direct tool invocation by default.
 4. Add parallel execution for independent multi-drug searches.
 

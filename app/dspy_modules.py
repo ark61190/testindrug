@@ -1,8 +1,7 @@
 """
-DSPy Signatures and Modules used by the LangGraph workflow.
+Legacy DSPy signatures and modules retained for compatibility tests.
 
-No hardcoded prompts live in graph nodes — all reasoning is expressed here
-as typed DSPy Signatures and Modules.
+New agentic reasoning programs live in app.dspy_programs.
 """
 
 import json
@@ -928,7 +927,7 @@ class FollowUpClassifier(dspy.Module):
     """
     DSPy module that classifies a follow-up message intent after coverage is shown.
 
-    Replaces the raw invoke_model call in _detect_follow_up() in workflow.py.
+    Legacy helper for classifying follow-up messages after coverage is shown.
     Returns one of: 'new_drug_search' | 'different_plan' | 'different_drug' |
                     'change_type' | None
     """
@@ -1158,7 +1157,7 @@ class AnswerComposer(dspy.Module):
 
 # ===========================================================================
 # SIGNATURE — Transition / Prompt Composition
-# Replaces every hardcoded direct_reply string in workflow.py.
+# Legacy transition prompt composition helper.
 # ===========================================================================
 
 class ComposeTransitionSignature(dspy.Signature):
@@ -1253,8 +1252,7 @@ class ComposeTransitionSignature(dspy.Signature):
 
 class TransitionComposer(dspy.Module):
     """
-    Generates all short transition / prompt messages via DSPy + LLM.
-    Replaces every hardcoded direct_reply string in workflow.py.
+    Generates short transition / prompt messages via DSPy + LLM.
     """
 
     def __init__(self) -> None:

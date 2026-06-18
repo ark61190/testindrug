@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.agent.orchestrator import AgentOrchestrator, AgentTurnRequest
-from app.routers import chat as chat_runtime
 from app.schemas import ChatRequest, ChatResponse, ToolCallRecord
 
 logger = logging.getLogger(__name__)
@@ -21,7 +20,7 @@ def structured_chat(request: ChatRequest) -> ChatResponse:
         session_ctx = request.session_context.model_dump(exclude_none=True)
         session_ctx.update(session_ctx.pop("extra", {}))
         state = _blank_state(request.question, session_ctx)
-        final_state = AgentOrchestrator(workflow=chat_runtime.compiled_workflow).handle_turn(
+        final_state = AgentOrchestrator().handle_turn(
             AgentTurnRequest(
                 message=request.question,
                 initial_state=state,
@@ -61,18 +60,7 @@ def _blank_state(question: str, session_context: dict[str, Any]) -> dict[str, An
         "messages": [],
         "question": question,
         "session_context": session_context,
-        "conversation_step": chat_runtime.STEP_START,
-        "pending_pharmacy_list": [],
-        "pending_drug_list": [],
-        "pending_plan_list": [],
-        "generic_equivalent_drug_id": None,
-        "generic_equivalent_drug_name": None,
-        "brand_equivalent_drug_id": None,
-        "brand_equivalent_drug_name": None,
-        "original_drug_is_branded": False,
-        "alternative_already_checked": False,
-        "is_multi_drug_session": False,
-        "pending_multi_drug_entries": [],
+        "ui_state": "AGENTIC",
         "intent": "",
         "intent_reasoning": "",
         "selected_tool_calls": [],
@@ -84,4 +72,3 @@ def _blank_state(question: str, session_context: dict[str, Any]) -> dict[str, An
         "steps_executed": [],
         "error": None,
     }
-

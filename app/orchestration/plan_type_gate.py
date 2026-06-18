@@ -92,11 +92,11 @@ class PlanTypeGate:
     """
     Stateless orchestration gate that enforces plan-type-specific rules.
 
-    All methods are pure functions of the session_context dict — no side
-    effects, no LLM calls, no HTTP calls.  The workflow nodes call this
-    gate to decide what tool to invoke next.
+    All methods are pure functions of the session_context dict: no side
+    effects, no LLM calls, no HTTP calls. This is retained for security and
+    argument validation around coverage calls, not for routing workflow steps.
 
-    Example usage in workflow.py::
+    Example usage::
 
         gate = PlanTypeGate()
 

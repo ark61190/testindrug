@@ -86,6 +86,41 @@ class TestToolsCallEndpoint:
         resp = client.post("/tools/call", json={"name": "start_session", "arguments": {}})
         assert resp.status_code == 422
 
+    def test_conditional_u65_pharmacy_npi_required(self):
+        from app.tools.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        old_defs = registry._tool_defs
+        try:
+            registry._tool_defs = [
+                {
+                    "name": "check_drug_coverage",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["drugId", "planCode", "year", "serviceType"],
+                        "allOf": [
+                            {
+                                "if": {"properties": {"serviceType": {"const": "U65"}}},
+                                "then": {"required": ["pharmacyNpi"]},
+                            }
+                        ],
+                    },
+                }
+            ]
+
+            with pytest.raises(ValueError, match="pharmacyNpi"):
+                registry._validate_args(
+                    "check_drug_coverage",
+                    {
+                        "drugId": "drug-1",
+                        "planCode": "plan-1",
+                        "year": "2026",
+                        "serviceType": "U65",
+                    },
+                )
+        finally:
+            registry._tool_defs = old_defs
+
 
 # ---------------------------------------------------------------------------
 # Chat endpoint
@@ -116,15 +151,17 @@ MOCK_WORKFLOW_RESULT = {
     "tool_errors": [],
     "answer": "Great news! Adderall is covered on your Blue Advantage plan at Tier 3 (Preferred Brand). Your estimated patient cost is $45.00.",
     "suggested_next_steps": "Confirm your pharmacy, Review quantity limits",
-    "steps_executed": ["classify_intent", "route_tools", "execute_tools", "normalize_results", "compose_answer"],
+    "steps_executed": ["dspy_intent", "dspy_tool_planning", "mcp_tool_execution", "dspy_response"],
     "error": None,
 }
 
 
 class TestChatEndpoint:
     def test_chat_returns_structured_response(self, client):
-        with patch("app.routers.chat.compiled_workflow") as mock_wf:
+        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
+            mock_wf = MagicMock()
             mock_wf.invoke.return_value = MOCK_WORKFLOW_RESULT
+            mock_get_workflow.return_value = mock_wf
             resp = client.post("/chat", json={
                 "question": "Is Adderall covered on my Blue Advantage plan?",
                 "session_context": {"serviceType": "U65"},
@@ -138,7 +175,7 @@ class TestChatEndpoint:
         assert data["tools_called"][0]["tool"] == "check_drug_coverage"
         assert data["tools_called"][0]["success"] is True
         assert "Confirm your pharmacy" in data["suggested_next_steps"]
-        assert "classify_intent" in data["steps_executed"]
+        assert "dspy_intent" in data["steps_executed"]
 
     def test_chat_empty_question_rejected(self, client):
         resp = client.post("/chat", json={"question": ""})
@@ -149,8 +186,10 @@ class TestChatEndpoint:
         assert resp.status_code == 422
 
     def test_chat_workflow_error_returns_500(self, client):
-        with patch("app.routers.chat.compiled_workflow") as mock_wf:
+        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
+            mock_wf = MagicMock()
             mock_wf.invoke.side_effect = Exception("Graph exploded")
+            mock_get_workflow.return_value = mock_wf
             resp = client.post("/chat", json={"question": "Tell me about Lipitor"})
         assert resp.status_code == 500
 
@@ -160,9 +199,11 @@ class TestChatEndpoint:
                           "tool_results": [],
                           "intent": "general_query",
                           "answer": "I can help with drug formulary questions.",
-                          "steps_executed": ["classify_intent", "route_tools", "compose_answer"]}
-        with patch("app.routers.chat.compiled_workflow") as mock_wf:
+                          "steps_executed": ["dspy_intent", "dspy_tool_planning", "dspy_response"]}
+        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
+            mock_wf = MagicMock()
             mock_wf.invoke.return_value = no_tool_result
+            mock_get_workflow.return_value = mock_wf
             resp = client.post("/chat", json={"question": "What can you help me with?"})
 
         assert resp.status_code == 200

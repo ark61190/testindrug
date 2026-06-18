@@ -1,9 +1,8 @@
 """
-Tool Registry — a singleton that holds all registered BaseTool instances.
+Tool Registry — a singleton that holds discovered MCP capabilities.
 
-Tools register themselves at import time by calling `ToolRegistry.register()`.
-The LangGraph workflow and the `/tools/list` endpoint both consume this registry,
-so there is a single source of truth for available tools.
+The DSPy agentic workflow and the `/tools/list` endpoint both consume this
+registry, so there is a single source of truth for available tools.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import time
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +27,10 @@ class ToolCapability:
     name: str
     description: str
     input_schema: dict[str, Any] = field(default_factory=dict)
+    output_schema: dict[str, Any] = field(default_factory=dict)
+    examples: list[dict[str, Any]] = field(default_factory=list)
+    planning_hints: list[str] = field(default_factory=list)
+    display_hints: dict[str, Any] = field(default_factory=dict)
     health: str = "unknown"
     timeout_seconds: int | None = None
     retry_attempts: int | None = None
@@ -69,9 +73,12 @@ class ToolRegistry:
             return
 
         try:
-            self._tool_defs = get_mcp_client().tool_definitions()
-            discovered = get_mcp_client().langchain_tools()
-            self._lc_tools = {t.name: t for t in discovered}
+            client = get_mcp_client()
+            self._tool_defs = _enhance_tool_definitions(client.tool_definitions())
+            self._lc_tools = {
+                tool_def["name"]: MCPLangChainTool(client=client, tool_def=tool_def)
+                for tool_def in self._tool_defs
+            }
             self._degraded = False
             self._last_discovered_at = time.time()
             logger.info(
@@ -83,7 +90,7 @@ class ToolRegistry:
             settings = get_settings()
             if settings.mcp_discovery_required:
                 raise
-            self._tool_defs = _fallback_tool_definitions()
+            self._tool_defs = _enhance_tool_definitions(_fallback_tool_definitions())
             self._lc_tools = {}
             self._degraded = True
             self._last_discovered_at = time.time()
@@ -136,6 +143,10 @@ class ToolRegistry:
                 name=tool.get("name", ""),
                 description=tool.get("description", ""),
                 input_schema=tool.get("inputSchema") or tool.get("input_schema") or {},
+                output_schema=tool.get("outputSchema") or {},
+                examples=tool.get("examples") or [],
+                planning_hints=tool.get("x-agent-hints") or [],
+                display_hints=tool.get("x-display") or {},
                 health=health,
                 timeout_seconds=settings.mcp_request_timeout,
                 retry_attempts=settings.mcp_max_retries,
@@ -246,8 +257,10 @@ class ToolRegistry:
             return
         schema = tool_def.get("inputSchema") or tool_def.get("input_schema") or {}
         missing = [key for key in schema.get("required", []) if args.get(key) in (None, "")]
+        missing.extend(_missing_conditional_required(schema, args))
         if missing:
-            raise ValueError(f"Missing required argument(s) for '{tool_name}': {', '.join(missing)}")
+            unique_missing = list(dict.fromkeys(missing))
+            raise ValueError(f"Missing required argument(s) for '{tool_name}': {', '.join(unique_missing)}")
 
     def _execute_fallback(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """
@@ -334,3 +347,322 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             },
         },
     ]
+
+
+def _missing_conditional_required(schema: dict[str, Any], args: dict[str, Any]) -> list[str]:
+    """
+    Support the common JSON Schema pattern:
+    allOf: [{if: {properties: {field: {const: value}}}, then: {required: [...]}}]
+    """
+    missing: list[str] = []
+    for rule in schema.get("allOf", []):
+        if not isinstance(rule, dict):
+            continue
+        condition = rule.get("if", {})
+        then = rule.get("then", {})
+        if not isinstance(condition, dict) or not isinstance(then, dict):
+            continue
+        properties = condition.get("properties", {})
+        if not isinstance(properties, dict):
+            continue
+
+        matches = True
+        for field_name, field_rule in properties.items():
+            if not isinstance(field_rule, dict) or "const" not in field_rule:
+                continue
+            if args.get(field_name) != field_rule["const"]:
+                matches = False
+                break
+
+        if matches:
+            missing.extend(
+                key for key in then.get("required", []) if args.get(key) in (None, "")
+            )
+    return missing
+
+
+def _enhance_tool_definitions(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add LLM-friendly metadata without changing the MCP transport contract."""
+    return [_merge_tool_override(tool_def) for tool_def in tool_defs]
+
+
+def _merge_tool_override(tool_def: dict[str, Any]) -> dict[str, Any]:
+    enriched = deepcopy(tool_def)
+    name = enriched.get("name", "")
+    override = _TOOL_METADATA_OVERRIDES.get(name)
+    if not override:
+        return enriched
+
+    if override.get("description"):
+        enriched["description"] = override["description"]
+
+    if "inputSchema" in override:
+        enriched["inputSchema"] = override["inputSchema"]
+
+    for key in ("outputSchema", "examples", "x-agent-hints", "x-display"):
+        if key in override:
+            enriched[key] = deepcopy(override[key])
+    return enriched
+
+
+_SERVICE_TYPE_SCHEMA = {
+    "type": "string",
+    "enum": ["U65", "O65"],
+    "description": "U65 = Individual/Under-65. O65 = Medicare/Over-65.",
+}
+
+
+_TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
+    "start_session": {
+        "description": (
+            "Initialize or update formulary session context when the member's plan type is known. "
+            "Use this when the user states U65/Individual/Under-65 or O65/Medicare/Over-65, or when the "
+            "current session has no serviceType and the user chooses one. Returns plan-type-specific notes "
+            "and suggested next actions. If serviceType is unknown, ask a follow-up instead of calling."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["serviceType"],
+            "properties": {"serviceType": _SERVICE_TYPE_SCHEMA},
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+                "planType": {"type": "string"},
+                "pricingNote": {"type": "string"},
+                "nextStep": {"type": "string"},
+                "flow": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "examples": [
+            {"user": "I have Medicare", "call": {"tool": "start_session", "args": {"serviceType": "O65"}}},
+            {"user": "Under 65 individual plan", "call": {"tool": "start_session", "args": {"serviceType": "U65"}}},
+        ],
+        "x-agent-hints": [
+            "Do not default serviceType from ambiguous language; ask U65 or O65.",
+            "After this call, continue planning from the returned context and user request.",
+        ],
+        "x-display": {
+            "response_options": [
+                {"label": "Individual / Under-65 (U65)", "value": "U65"},
+                {"label": "Medicare / Over-65 (O65)", "value": "O65"},
+            ]
+        },
+    },
+    "find_pharmacy": {
+        "description": (
+            "Find pharmacies by ZIP code and radius for U65 pricing. Use only when serviceType is U65 and "
+            "a pharmacyNpi is not already known or the user asks to change pharmacy. Returns pharmacies with "
+            "pharmacyNpi values that can be offered as choices and later passed to check_drug_coverage."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["zipCode", "radius"],
+            "properties": {
+                "zipCode": {"type": "string", "pattern": "^\\d{5}$", "description": "Five-digit ZIP code."},
+                "radius": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Search radius in miles.",
+                },
+            },
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "found": {"type": "boolean"},
+                "zipCode": {"type": "string"},
+                "radius": {"type": "string"},
+                "pharmacies": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "pharmacyNpi": {"type": "string"},
+                            "name": {"type": "string"},
+                            "address": {"type": "string"},
+                            "city": {"type": "string"},
+                            "state": {"type": "string"},
+                            "zip": {"type": "string"},
+                            "phone": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+        "examples": [
+            {"user": "near 35209 within 5 miles", "call": {"tool": "find_pharmacy", "args": {"zipCode": "35209", "radius": 5}}},
+        ],
+        "x-agent-hints": [
+            "If the user gives only ZIP or only radius, ask for the missing field.",
+            "For O65, do not call this tool.",
+        ],
+        "x-display": {"option_source": "result.pharmacies", "option_label": "name + address", "option_value": "pharmacyNpi"},
+    },
+    "search_drugs": {
+        "description": (
+            "Search formulary drugs by drug name and serviceType. Use for one or more named drugs after "
+            "serviceType is known. Returns drugId values required for coverage checks. If multiple matches "
+            "are returned, present choices or use the user's strength/form/generic-brand preference to choose."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["name", "serviceType"],
+            "properties": {
+                "name": {"type": "string", "minLength": 2, "description": "Drug name, partial name, or NDC-like search term."},
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+            },
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "found": {"type": "boolean"},
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+                "totalFound": {"type": "integer"},
+                "drugs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "drugId": {"type": "string"},
+                            "drugName": {"type": "string"},
+                            "drugDescription": {"type": "string"},
+                            "doseForm": {"type": "string"},
+                            "isGeneric": {"type": "boolean"},
+                            "groupName": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+        "examples": [
+            {"user": "Is Eliquis covered?", "call": {"tool": "search_drugs", "args": {"name": "Eliquis", "serviceType": "O65"}}},
+            {"user": "Ozempic and Wegovy", "call": {"tool": "search_drugs", "args": {"name": "Ozempic", "serviceType": "U65"}}},
+        ],
+        "x-agent-hints": [
+            "For multi-drug requests, call once per drug name.",
+            "If serviceType is unknown, ask for U65 or O65 before searching.",
+        ],
+        "x-display": {"option_source": "result.drugs", "option_label": "drugName + drugDescription", "option_value": "drugId|drugName"},
+    },
+    "get_plans": {
+        "description": (
+            "List plans for a serviceType and plan year. Use when a coverage request needs planCode and the "
+            "session lacks one, or when the user asks to compare or change plans."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["year", "serviceType"],
+            "properties": {
+                "year": {"type": "string", "pattern": "^20\\d{2}$", "description": "Four-digit plan year."},
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+            },
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "found": {"type": "boolean"},
+                "year": {"type": "string"},
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+                "totalPlans": {"type": "integer"},
+                "plans": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "planCode": {"type": "string"},
+                            "planDescription": {"type": "string"},
+                            "productCode": {"type": "string"},
+                            "hiosPlanId": {"type": "string"},
+                            "serviceType": {"type": "string"},
+                            "planYear": {"type": "string"},
+                            "onExchange": {"type": "boolean"},
+                        },
+                    },
+                },
+            },
+        },
+        "examples": [
+            {"user": "2026 Medicare plans", "call": {"tool": "get_plans", "args": {"year": "2026", "serviceType": "O65"}}},
+        ],
+        "x-agent-hints": ["Use DEFAULT_COVERAGE_YEAR from context when the user does not specify a year."],
+        "x-display": {"option_source": "result.plans", "option_label": "planDescription", "option_value": "planCode|planDescription"},
+    },
+    "check_drug_coverage": {
+        "description": (
+            "Check formulary coverage for a resolved drugId on a resolved planCode and year. Returns coverage "
+            "display, tier, restrictions, pricing notes, U65 pricing when pharmacyNpi is supplied, and possible "
+            "brand/generic equivalents. Use only after drugId and planCode are known."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["drugId", "planCode", "year", "serviceType"],
+            "properties": {
+                "drugId": {"type": "string", "description": "NDC drug ID from search_drugs."},
+                "planCode": {"type": "string", "description": "Plan code from get_plans."},
+                "year": {"type": "string", "pattern": "^20\\d{2}$"},
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+                "pharmacyNpi": {
+                    "type": "string",
+                    "description": "Required for U65 pricing. Do not fabricate this value; use a selected pharmacy or configured fallback.",
+                },
+            },
+            "allOf": [
+                {
+                    "if": {"properties": {"serviceType": {"const": "U65"}}},
+                    "then": {"required": ["pharmacyNpi"]},
+                }
+            ],
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "found": {"type": "boolean"},
+                "drugName": {"type": "string"},
+                "drugDescription": {"type": "string"},
+                "coverageDisplay": {"type": "string"},
+                "tierCode": {"type": "string"},
+                "tierDescription": {"type": "string"},
+                "utilizationManagement": {"type": "object"},
+                "planPricing": {"type": "object"},
+                "pricingNote": {"type": "string"},
+                "isBrandedDrug": {"type": "boolean"},
+                "genericEquivalent": {"type": "object"},
+                "brandEquivalent": {"type": "object"},
+            },
+        },
+        "examples": [
+            {
+                "user": "Check coverage after drug and plan selection",
+                "call": {
+                    "tool": "check_drug_coverage",
+                    "args": {
+                        "drugId": "57844-0105-01",
+                        "planCode": "EAKTQCCBR",
+                        "year": "2026",
+                        "serviceType": "U65",
+                        "pharmacyNpi": "1596487235",
+                    },
+                },
+            }
+        ],
+        "x-agent-hints": [
+            "For O65, omit pharmacyNpi unless the server requires a configured default.",
+            "Never call this with a drug name; use search_drugs first to resolve drugId.",
+            "Never call this with a plan name; use get_plans first to resolve planCode.",
+        ],
+        "x-display": {
+            "coverage_fields": [
+                "coverageDisplay",
+                "tierDescription",
+                "utilizationManagement",
+                "planPricing",
+                "pricingNote",
+                "genericEquivalent",
+                "brandEquivalent",
+            ]
+        },
+    },
+}

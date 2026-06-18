@@ -20,62 +20,29 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from app.agent.orchestrator import AgentOrchestrator, AgentTurnRequest
-from app.graph.workflow import (
-    compiled_workflow,
-    STEP_START, STEP_PHARMACY_SEARCH, STEP_PHARMACY_PENDING,
-    STEP_DRUG_SELECTED, STEP_DRUG_PENDING, STEP_PLAN_PENDING,
-    STEP_COVERAGE_SHOWN, STEP_AWAITING_GENERIC,
-    PLAN_TYPE_OPTIONS,
-)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Chat"])
 
 BASE = "/prime-drug-rest-api/druglookup/chat"
+AGENTIC_UI_STATE = "AGENTIC"
+PLAN_TYPE_OPTIONS = [
+    {"label": "Individual / Under-65 (U65)", "value": "U65"},
+    {"label": "Medicare / Over-65 (O65)", "value": "O65"},
+]
 
 # ── All keys persisted in the server-side session store ──────────────────────
 _SESSION_KEYS = (
     "serviceType", "drugId", "drugName", "planCode", "planDescription",
-    "year", "pharmacyNpi",
+    "year", "pharmacyNpi", "genericEquivalent", "brandEquivalent",
+    "lastCoverageDisplay",
 )
-_EXTRA_STATE_KEYS = (
-    "conversation_step",
-    "pending_pharmacy_list", "pending_drug_list", "pending_plan_list",
-    "generic_equivalent_drug_id", "generic_equivalent_drug_name",
-    "brand_equivalent_drug_id",   "brand_equivalent_drug_name",
-    "original_drug_is_branded",   "alternative_already_checked",
-    # Multi-drug session tracking
-    "is_multi_drug_session",      "pending_multi_drug_entries",
-)
-# Partial pharmacy extraction fields — persisted across turns so the user can
-# answer "ZIP?" and "radius?" in separate messages without losing context.
-_PHARMACY_PARTIAL_KEYS = (
-    "_pending_zipcode",
-    "_pending_radius",
-)
-
-# Plan hint extracted from the user's initial message — persisted so it survives
-# across turns (e.g. user states plan in message 1, selects drug in message 2).
-_PLAN_HINT_KEY = "_plan_hint"
 
 # ── In-memory session store  {session_id: full_session_dict} ─────────────────
 _sessions: dict[str, dict[str, Any]] = {}
 
 # ── Conversation history store {session_id: [{role, content}]} ───────────────
 _history: dict[str, list[dict[str, str]]] = {}
-
-# ── Map internal step → UI step name (used by step-progress bar) ─────────────
-_STEP_TO_UI = {
-    STEP_START:            "PLAN_TYPE_SELECTION",
-    STEP_PHARMACY_SEARCH:  "PHARMACY_SELECTED",
-    STEP_PHARMACY_PENDING: "PHARMACY_SELECTED",
-    STEP_DRUG_SELECTED:    "DRUG_SELECTED",
-    STEP_DRUG_PENDING:     "DRUG_SELECTED",
-    STEP_PLAN_PENDING:     "PLAN_SELECTED",
-    STEP_COVERAGE_SHOWN:   "COVERAGE_SHOWN",
-    STEP_AWAITING_GENERIC: "COVERAGE_SHOWN",
-}
-
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
@@ -111,16 +78,9 @@ def _get_or_create_session(
 
     if seed_ctx:
         # Restore context fields the client echoed back
-        for k in _SESSION_KEYS:
-            if seed_ctx.get(k):
-                session[k] = seed_ctx[k]
-        # Restore extra workflow state if present
-        for k in _EXTRA_STATE_KEYS:
-            if k in seed_ctx:
-                session[k] = seed_ctx[k]
-        # Restore plan hint if present
-        if seed_ctx.get(_PLAN_HINT_KEY):
-            session[_PLAN_HINT_KEY] = seed_ctx[_PLAN_HINT_KEY]
+        for key, value in seed_ctx.items():
+            if value not in (None, ""):
+                session[key] = value
 
     _sessions[new_id] = session
     _history.setdefault(new_id, [])
@@ -130,89 +90,38 @@ def _get_or_create_session(
 def _persist_state(session: dict[str, Any], final_state: dict[str, Any]) -> None:
     """Write all tracked fields from final_state back into the session store."""
     ctx = final_state.get("session_context", {})
-    for k in _SESSION_KEYS:
-        if ctx.get(k):
-            session[k] = ctx[k]
-    for k in _EXTRA_STATE_KEYS:
-        if k in final_state and final_state[k] is not None:
-            session[k] = final_state[k]
-    # Persist partial pharmacy extraction so the next turn can restore them
-    for k in _PHARMACY_PARTIAL_KEYS:
-        if ctx.get(k):
-            session[k] = ctx[k]
-        else:
-            # Clear from session once the tool fires (ctx.pop removed them)
-            session.pop(k, None)
-    # Persist plan hint so it survives multi-turn flows (e.g. user states plan
-    # in message 1 then selects a drug from the list in message 2)
-    if ctx.get(_PLAN_HINT_KEY):
-        session[_PLAN_HINT_KEY] = ctx[_PLAN_HINT_KEY]
-    else:
-        session.pop(_PLAN_HINT_KEY, None)
-    # Always persist conversation_step
-    if final_state.get("conversation_step"):
-        session["conversation_step"] = final_state["conversation_step"]
+    if isinstance(ctx, dict):
+        for key, value in ctx.items():
+            if value not in (None, ""):
+                session[key] = value
+    if final_state.get("ui_state"):
+        session["ui_state"] = final_state["ui_state"]
 
 def _build_initial_state(message: str, session: dict[str, Any]) -> dict[str, Any]:
-    """Construct the full initial AgentState dict from the server-side session."""
-    ctx: dict[str, Any] = {k: session[k] for k in _SESSION_KEYS if k in session}
-    # Carry partial pharmacy extraction into session_context so workflow can merge them
-    for k in _PHARMACY_PARTIAL_KEYS:
-        if k in session:
-            ctx[k] = session[k]
-    # Carry plan hint so normalize_results can auto-select the plan on any turn
-    if _PLAN_HINT_KEY in session:
-        ctx[_PLAN_HINT_KEY] = session[_PLAN_HINT_KEY]
+    """Construct the initial agentic state from the server-side session."""
+    ctx: dict[str, Any] = {key: value for key, value in session.items() if key != "ui_state"}
     return {
-        "messages":                    [],
-        "question":                    message,
-        "session_context":             ctx,
-        "conversation_step":           session.get("conversation_step", STEP_START),
-        "pending_pharmacy_list":        session.get("pending_pharmacy_list", []),
-        "pending_drug_list":            session.get("pending_drug_list", []),
-        "pending_plan_list":            session.get("pending_plan_list", []),
-        "generic_equivalent_drug_id":   session.get("generic_equivalent_drug_id"),
-        "generic_equivalent_drug_name": session.get("generic_equivalent_drug_name"),
-        "brand_equivalent_drug_id":     session.get("brand_equivalent_drug_id"),
-        "brand_equivalent_drug_name":   session.get("brand_equivalent_drug_name"),
-        "original_drug_is_branded":     session.get("original_drug_is_branded", False),
-        "alternative_already_checked":  session.get("alternative_already_checked", False),
-        "is_multi_drug_session":        session.get("is_multi_drug_session", False),
-        "pending_multi_drug_entries":   session.get("pending_multi_drug_entries", []),
-        "intent":                      "",
-        "intent_reasoning":            "",
-        "selected_tool_calls":         [],
-        "tool_results":                [],
-        "tool_errors":                 [],
-        "answer":                      "",
-        "suggested_next_steps":        "",
-        "response_options":            [],
-        "steps_executed":              [],
-        "error":                       None,
+        "messages": [],
+        "question": message,
+        "session_context": ctx,
+        "ui_state": session.get("ui_state", AGENTIC_UI_STATE),
+        "selected_tool_calls": [],
+        "tool_results": [],
+        "tool_errors": [],
+        "answer": "",
+        "suggested_next_steps": "",
+        "response_options": [],
+        "steps_executed": [],
+        "error": None,
     }
 
 
 def _ui_step(final_state: dict[str, Any]) -> str:
-    step = final_state.get("conversation_step", STEP_START)
-    return _STEP_TO_UI.get(step, "PLAN_TYPE_SELECTION")
+    return str(final_state.get("ui_state") or final_state.get("conversation_step") or AGENTIC_UI_STATE)
 
 def _session_ctx_for_client(session: dict[str, Any]) -> dict[str, Any]:
     """Return a flat dict the client should echo back on the next request."""
-    out: dict[str, Any] = {}
-    for k in _SESSION_KEYS:
-        if k in session:
-            out[k] = session[k]
-    for k in _EXTRA_STATE_KEYS:
-        if k in session:
-            out[k] = session[k]
-    # Include partial pharmacy keys so they survive client-echoed restores too
-    for k in _PHARMACY_PARTIAL_KEYS:
-        if k in session:
-            out[k] = session[k]
-    # Include plan hint so it survives client-echoed restores
-    if _PLAN_HINT_KEY in session:
-        out[_PLAN_HINT_KEY] = session[_PLAN_HINT_KEY]
-    return out
+    return dict(session)
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -244,7 +153,7 @@ def chat(body: SimpleRequest, x_session_id: str | None = Header(None)) -> Simple
 
     try:
         initial_state = _build_initial_state(body.message, session)
-        final_state = AgentOrchestrator(workflow=compiled_workflow).handle_turn(
+        final_state = AgentOrchestrator().handle_turn(
             AgentTurnRequest(
                 message=body.message,
                 initial_state=initial_state,

@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.agent.agentic_workflow import get_agentic_workflow
 from app.knowledge.retrieval import KnowledgeRetriever, get_knowledge_retriever
 from app.memory.store import MemoryStore, get_memory_store
 from app.observability.tracing import AgentTracer, TraceContext, get_tracer
@@ -46,20 +47,19 @@ class AgentOrchestrator:
     """
     Production-facing orchestrator boundary.
 
-    The current formulary workflow is still used as the reasoning engine during
-    this migration phase. API code should call this class rather than invoking
-    workflow functions directly.
+    DSPy owns reasoning and MCP tool planning behind this boundary. API code
+    should call this class rather than invoking workflow or tool functions.
     """
 
     def __init__(
         self,
         *,
-        workflow: WorkflowInvoker,
+        workflow: WorkflowInvoker | None = None,
         memory_store: MemoryStore | None = None,
         retriever: KnowledgeRetriever | None = None,
         tracer: AgentTracer | None = None,
     ) -> None:
-        self.workflow = workflow
+        self.workflow = workflow or get_agentic_workflow()
         self.memory_store = memory_store or get_memory_store()
         self.retriever = retriever or get_knowledge_retriever()
         self.tracer = tracer or get_tracer()
@@ -141,4 +141,3 @@ def _semantic_updates_from_state(final_state: dict[str, Any]) -> dict[str, Any]:
         if ctx.get(key):
             updates[key] = ctx[key]
     return updates
-

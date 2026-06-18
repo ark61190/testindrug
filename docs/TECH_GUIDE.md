@@ -226,13 +226,13 @@ python -m venv .venv-mac
 source .venv-mac/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+fastapi dev service.py
 ```
 
 ## Next Production Steps
 
-1. Wire live chat through `EntityExtractor` and `FormularyToolPlanner`.
-2. Continue reducing legacy inline tool calls so workflow execution goes through the capability registry boundary.
+1. Evaluate the live DSPy agentic workflow against curated U65/O65 scenarios.
+2. Move source Java MCP tool descriptions to capability-first metadata, matching the Python registry enrichment.
 3. Add a durable memory store.
 4. Add vector retrieval for plan documents and formulary policies.
 5. Compile DSPy programs against curated examples.

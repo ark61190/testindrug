@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- Production-ready BCBS Alabama Drug Coverage Chat UI
-     Mirrors Java ChatOrchestratorController flow exactly.
-     Stack: FastAPI → LangGraph + DSPy + Bedrock → Java MCP Server
+     Talks to the Python FastAPI formulary sub-agent.
+     Stack: FastAPI → DSPy + Bedrock → Java MCP Server
 -->
 <html lang="en">
 <head>
@@ -149,7 +149,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 </div>
 <script>
 // ── API ──────────────────────────────────────────────────────────────────
-// UI → Python FastAPI (port 8000) → LangGraph + DSPy + Bedrock → Java /mcp/tools/call
+// UI → Python FastAPI (port 8000) → DSPy + Bedrock → Java /mcp/tools/call
 var API         = 'http://localhost:8000/prime-drug-rest-api/druglookup/chat';
 var sessionId   = localStorage.getItem('bcbsal_sid') || null;
 var planType    = null;   // 'U65' | 'O65' — drives step bar

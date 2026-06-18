@@ -1,5 +1,5 @@
 # Web framework
-fastapi>=0.115.0
+fastapi[standard]>=0.115.0
 uvicorn[standard]>=0.30.0
 
 # LangChain — core + AWS Bedrock backend (NO langgraph)
