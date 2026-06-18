@@ -43,6 +43,7 @@ class Settings:
             for model in os.getenv("BEDROCK_FAILOVER_MODEL_IDS", "").split(",")
             if model.strip()
         ]
+        self.default_year: str | None = os.getenv("DEFAULT_COVERAGE_YEAR") or None
 
         # ── Java MCP server (direct, no Kong) ────────────────────────────────
         # Full MCP base URL — includes the /prime-drug-rest-api/mcp path prefix
@@ -81,12 +82,19 @@ class Settings:
         self.mcp_discovery_required: bool = (
             os.getenv("MCP_DISCOVERY_REQUIRED", "false").lower() == "true"
         )
+        self.tool_start_session: str = os.getenv("TOOL_START_SESSION", "start_session")
+        self.tool_search_drugs: str = os.getenv("TOOL_SEARCH_DRUGS", "search_drugs")
+        self.tool_get_plans: str = os.getenv("TOOL_GET_PLANS", "get_plans")
+        self.tool_find_pharmacy: str = os.getenv("TOOL_FIND_PHARMACY", "find_pharmacy")
+        self.tool_check_coverage: str = os.getenv("TOOL_CHECK_COVERAGE", "check_drug_coverage")
 
         # ── Pharmacy search defaults ──────────────────────────────────────────
         # Set DEFAULT_PHARMACY_RADIUS in env to override.
         # If not set, a missing radius triggers user prompt.
         _raw_radius = os.getenv("DEFAULT_PHARMACY_RADIUS")
         self.default_pharmacy_radius: int | None = int(_raw_radius) if _raw_radius else None
+        self.o65_default_pharmacy_npi: str = os.getenv("O65_DEFAULT_PHARMACY_NPI", "0000000000")
+        self.u65_fallback_pharmacy_npi: str = os.getenv("U65_FALLBACK_PHARMACY_NPI", "")
 
         # ── App ───────────────────────────────────────────────────────────────
         self.log_level: str = os.getenv("LOG_LEVEL", "INFO")

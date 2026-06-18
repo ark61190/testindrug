@@ -14,11 +14,12 @@ This app is intended to operate as a sub-agent under a larger orchestrator chatb
 
 ### Runtime Entry Points
 
-- `run.py` starts `uvicorn` against `service:app`.
-- `service.py` defines a full FastAPI app, its own in-memory session store, health endpoint, tools endpoints, chat UI endpoints, and structured chat endpoint.
-- `app/routers/chat.py` defines another chat router with its own in-memory `_sessions` and `_history`.
+- `app/main.py` is the canonical FastAPI application factory.
+- `run.py` starts `uvicorn` against `app.main:app`.
+- `service.py` is a compatibility shim so `fastapi dev service.py` and `uvicorn service:app` still work without maintaining a second FastAPI app.
+- `app/routers/chat.py` defines the UI chat router with its in-memory `_sessions` and `_history`.
 - `app/routers/health.py` defines a health router.
-- Tests import `app.main.create_app`, but `app/main.py` is missing in the current source tree.
+- Tests import `app.main.create_app`.
 
 ### Current Request Flow
 
@@ -26,7 +27,11 @@ This app is intended to operate as a sub-agent under a larger orchestrator chatb
 flowchart TD
     UI["chat_ui/index.html"] --> API["FastAPI chat endpoint"]
     API --> Session["In-memory session dict"]
-    Session --> WF["compiled_workflow.invoke"]
+    Session --> Agent["AgentOrchestrator"]
+    Agent --> Memory["Memory store"]
+    Agent --> RAG["Knowledge retriever"]
+    Agent --> Trace["Trace context"]
+    Agent --> WF["compiled_workflow.invoke"]
     WF --> ORCH["orchestrate()"]
     ORCH --> DSPyIntent["DSPy IntentClassifier"]
     ORCH --> DSPyRouter["DSPy ToolRouter or MultiDrugExtractor"]
@@ -48,7 +53,7 @@ flowchart TD
 ### Current Layers
 
 - UI: `chat_ui/index.html`, static JavaScript and CSS.
-- API/session: `service.py` and `app/routers/chat.py`.
+- API/session: `app/main.py`, `service.py` compatibility shim, and `app/routers/chat.py`.
 - Orchestration: `app/graph/workflow.py`, now a pure Python sequential pipeline despite several LangGraph references.
 - DSPy: `app/dspy_modules.py`, using `dspy.Signature` and `dspy.ChainOfThought`.
 - Bedrock: `app/bedrock_client.py` and `app/dspy_bedrock.py`.
@@ -96,16 +101,15 @@ flowchart TD
 
 ### 3. Hardcoded Workflows
 
-- `app/graph/workflow.py` is a 2,000-line sequential workflow with fixed node order.
-- The code contains multiple `if False` dead legacy blocks, which obscure the true execution path.
+- `app/graph/workflow.py` remains a large sequential workflow with fixed node order.
+- Dead legacy routing blocks have been removed, but routing, normalization, and response state still live in the same module.
 - Conversation steps are string constants shared across UI and orchestration.
 - `normalize_results()` controls branching and next tool execution, so orchestration is split across nodes.
 
 ### 4. Duplicate Business Logic
 
-- `service.py` and `app/routers/chat.py` duplicate chat endpoint/session concerns.
-- `service.py` and `app/routers/health.py` duplicate health concerns.
-- README references old modules such as `app/main.py`, `tools_router.py`, and per-tool Python wrappers that do not exist.
+- `service.py` has been reduced to a compatibility shim.
+- Architecture docs must stay synchronized as the legacy workflow is reduced.
 - Pharmacy, plan, drug, and coverage selection behavior appears in multiple helper blocks.
 
 ### 5. Tight Coupling

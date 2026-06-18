@@ -24,14 +24,12 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from app.config import get_settings
 from app.dspy_modules import (
     AnswerComposer,
-    DrugNameExtractor,
     PharmacyExtractor,
     DrugSelector,
     MultiDrugExtractor,
     IntentClassifier,
     ToolRouter,
     PlanMatcher,
-    FollowUpClassifier,
     TransitionComposer,
 )
 from app.graph.state import AgentState
@@ -41,33 +39,12 @@ from app.tools.registry import ToolRegistry
 logger = logging.getLogger(__name__)
 
 _answer_composer: AnswerComposer | None = None
-_drug_name_extractor: DrugNameExtractor | None = None
 _pharmacy_extractor: PharmacyExtractor | None = None
 _drug_selector: DrugSelector | None = None
 _multi_drug_extractor: MultiDrugExtractor | None = None
 _intent_classifier: IntentClassifier | None = None
 _tool_router: ToolRouter | None = None
 _plan_matcher: PlanMatcher | None = None
-_follow_up_classifier: FollowUpClassifier | None = None
-_transition_composer: TransitionComposer | None = None
-
-
-def _get_transition_composer() -> TransitionComposer:
-    global _transition_composer
-    if _transition_composer is None:
-        _transition_composer = TransitionComposer()
-    return _transition_composer
-
-
-def _t(situation: str, ctx: dict | None = None, extra: str = "") -> str:
-    """Shorthand — calls TransitionComposer and returns the LLM-generated message."""
-    return _get_transition_composer().forward(
-        situation=situation,
-        session_context=ctx or {},
-        extra_context=extra,
-    )
-
-
 _transition_composer: TransitionComposer | None = None
 
 
@@ -92,13 +69,6 @@ def _get_answer_composer() -> AnswerComposer:
     if _answer_composer is None:
         _answer_composer = AnswerComposer()
     return _answer_composer
-
-
-def _get_drug_name_extractor() -> DrugNameExtractor:
-    global _drug_name_extractor
-    if _drug_name_extractor is None:
-        _drug_name_extractor = DrugNameExtractor()
-    return _drug_name_extractor
 
 
 def _get_pharmacy_extractor() -> PharmacyExtractor:
@@ -147,15 +117,6 @@ def _get_plan_matcher() -> PlanMatcher:
         _plan_matcher = PlanMatcher()
 
     return _plan_matcher
-
-
-def _get_follow_up_classifier() -> FollowUpClassifier:
-    global _follow_up_classifier
-
-    if _follow_up_classifier is None:
-        _follow_up_classifier = FollowUpClassifier()
-
-    return _follow_up_classifier
 
 
 SESSION_KEYS = ("serviceType", "drugId", "drugName", "planCode", "planDescription", "year", "pharmacyNpi")
@@ -277,221 +238,9 @@ def _match_plan_hint(plan_hint: str, plans: list) -> dict | None:
     return _get_plan_matcher().forward(plan_hint=plan_hint, plans=plans)
 
 
-def _parse_drug_name(text: str) -> str:
-    """Extract drug name from free-form user text using DSPy DrugNameExtractor."""
-    return _get_drug_name_extractor()(user_message=text)
-
-
 def _is_reset_intent(text: str) -> bool:
     lower = text.lower().strip()
     return lower in {"start over", "reset", "restart"} or "start over" in lower
-
-
-def _detect_follow_up(text: str, state: AgentState) -> str | None:
-    """
-    Detect follow-up intent after coverage is shown.
-    Uses keyword matching first, then Bedrock LLM for natural-language intents.
-    Returns one of: 'generic' | 'brand' | 'different_plan' | 'different_drug' |
-                    'new_drug_search' | 'change_type' | None
-    """
-    lower = text.lower()
-    gen_id = state.get("generic_equivalent_drug_id") or ""
-    brand_id = state.get("brand_equivalent_drug_id") or ""
-
-    # ── Exact / keyword matching (fast, no LLM cost) ─────────────────────
-    if ("generic" in lower) and gen_id:
-        return "generic"
-    if ("brand" in lower) and brand_id:
-        return "brand"
-    if any(p in lower for p in ("different plan", "another plan", "other plan", "change plan")):
-        return "different_plan"
-    if any(p in lower for p in ("different drug", "another drug", "something else", "change drug")):
-        return "different_drug"
-    if any(p in lower for p in ("change plan type", "switch to", "u65", "o65")):
-        return "change_type"
-
-    # ── DSPy-based intent classification for free-text inputs ────────────
-    # Catches: "look for adderall 10mg", "find lipitor", "check metformin",
-    #          "I want to look up atorvastatin", "search for a different plan", etc.
-    return _get_follow_up_classifier().forward(user_message=text)
-
-
-def _handle_multi_drug_coverage(
-        drug_entries: list,  # list of {"name":str,"dosage":str,"prefer_generic":bool} OR plain str
-        ctx: dict,
-        plan_hint: str = "",  # optional plan name/type extracted from the user's message
-) -> str:
-    """
-    For each drug entry: search → DSPy auto-select (with dosage context) → check_drug_coverage.
-    Supports any number of drugs. Dosage and generic preference are used to auto-select the
-    correct strength without user intervention.
-
-    drug_entries may be:
-      - list of dicts: [{"name":"adderall","dosage":"30mg","prefer_generic":False}, ...]
-      - list of plain str (backward compat): ["adderall 30mg", "lipitor 10mg"]
-
-    plan_hint: if provided and ctx has no planCode, tries to match plan by name from get_plans.
-    """
-    registry = ToolRegistry()
-    service_type = ctx.get("serviceType") or "U65"
-    pharmacy_npi = get_gate().resolve_pharmacy_npi(ctx)  # gate enforces U65/O65 rules
-    year = ctx.get("year") or str(datetime.date.today().year)
-
-    # ── Resolve plan from hint if planCode not yet in context ────────────
-    if plan_hint and not ctx.get("planCode"):
-        try:
-            plans_result = registry.execute("get_plans", {"serviceType": service_type, "year": year})
-            matched_plan = next(
-                (
-                    p for p in plans_result.get("plans", [])
-                    if plan_hint.lower() in p.get("planDescription", "").lower()
-                ),
-                None,
-            )
-            if matched_plan:
-                ctx["planCode"] = matched_plan["planCode"]
-                ctx["planDescription"] = matched_plan["planDescription"]
-                logger.info("[multi_drug] resolved plan_hint=%r → planCode=%s", plan_hint, ctx["planCode"])
-        except Exception as _pe:
-            logger.warning("plan_hint resolution failed: %s", _pe)
-
-    plan_desc = ctx.get("planDescription", ctx.get("planCode", "your plan"))
-    drug_count = len(drug_entries)
-    sections: list[str] = [
-        f"Here's the coverage for **{drug_count} drug(s)** on **{plan_desc}**:\n"
-        + "─" * 48
-    ]
-
-    for drug_entry in drug_entries:
-        # drug_entry is either a rich dict or a plain string (backward-compat)
-        if isinstance(drug_entry, dict):
-            drug_name = drug_entry.get("name", "")
-            drug_dosage = drug_entry.get("dosage", "")
-            prefer_gen = drug_entry.get("prefer_generic", False)
-            # drugId is pre-resolved when the user selected a row from the table
-            known_drug_id = str(drug_entry.get("drugId", "")).strip()
-            known_drug_name = str(drug_entry.get("drugName", "")).strip()
-        else:
-            drug_name = str(drug_entry)
-            drug_dosage = ""
-            prefer_gen = False
-            known_drug_id = ""
-            known_drug_name = ""
-
-        display_label = known_drug_name or drug_name
-        display_dosage = drug_dosage
-        sections.append(
-            f"\n### 💊 {display_label.upper()}" + (f" — {display_dosage}" if display_dosage else "")
-        )
-
-        # ── Fast path: drugId already known from table row selection ──────
-        # Skip search + DSPy entirely — the user already picked the exact drug.
-        if known_drug_id:
-            drug_id = known_drug_id
-            drug_label = known_drug_name or drug_name
-            drug_desc = drug_label
-            logger.info("[multi_drug] using pre-selected drugId=%s name=%s", drug_id, drug_label)
-            sections.append(f"**Selected:** {drug_desc}")
-
-        else:
-            # ── Step 1: Search ────────────────────────────────────────────
-            try:
-                search_result = registry.execute(
-                    "search_drugs",
-                    {"name": drug_name, "serviceType": service_type},
-                )
-            except Exception as exc:
-                logger.warning("Multi-drug search failed for %r: %s", drug_name, exc)
-                sections.append(f"❌ Search failed: {exc}")
-                continue
-
-            drugs = search_result.get("drugs", [])
-            if not drugs:
-                sections.append(f"❌ No drugs found matching **{drug_name}**.")
-                continue
-
-            # ── Step 2: DSPy auto-select (with dosage context) ────────────
-            drug_query = drug_name
-            if drug_dosage:
-                drug_query = f"{drug_name} {drug_dosage}"
-            if prefer_gen:
-                drug_query = f"generic {drug_query}"
-
-            selection = _get_drug_selector().forward(user_query=drug_query, drugs=drugs)
-
-            if selection["confidence"] == "high" and selection["selected_value"]:
-                val = selection["selected_value"]
-                parts = val.split("|", 1)
-                drug_id = parts[0].strip()
-                drug_label = parts[1].strip() if len(parts) > 1 else drug_name
-            else:
-                # Low or no confidence — always fall back to drugs[0].
-                # Never skip coverage: the user explicitly asked for this drug.
-                first = drugs[0]
-                drug_id = str(first.get("drugId", ""))
-                drug_label = first.get("drugName", drug_name)
-                logger.info(
-                    "[multi_drug] low confidence for %r — falling back to first result: %s",
-                    drug_name, drug_label,
-                )
-
-            # Resolve full description from the returned list
-            drug_desc = next(
-                (d.get("drugDescription", drug_label) for d in drugs
-                 if str(d.get("drugId", "")) == drug_id),
-                drug_label,
-            )
-            sections.append(f"**Matched:** {drug_desc}  _(reason: {selection.get('reason', 'best match')})_")
-
-        # ── Step 3: Check coverage ────────────────────────────────────────
-        try:
-            cov = registry.execute(
-                "check_drug_coverage",
-                {
-                    "drugId": drug_id,
-                    "planCode": ctx.get("planCode", ""),
-                    "year": year,
-                    "serviceType": service_type,
-                    "pharmacyNpi": pharmacy_npi,
-                },
-            )
-        except Exception as exc:
-            logger.warning("Multi-drug coverage check failed for %r: %s", drug_name, exc)
-            sections.append(f"❌ Coverage check failed: {exc}")
-            continue
-
-        if not cov.get("found"):
-            sections.append(
-                "⚠️ Coverage information not found. "
-                "Please contact Member Services for assistance."
-            )
-            continue
-
-        # ── Step 4: Format coverage result ────────────────────────────────
-        sections.append(f"**Coverage:** {cov.get('coverageDisplay', 'N/A')}")
-
-        um = cov.get("utilizationManagement") or {}
-        if um.get("priorAuthorizationRequired"):
-            sections.append("⚠️ **Prior Authorization Required**")
-        if um.get("stepTherapyRequired"):
-            sections.append("⚠️ **Step Therapy Required**")
-        if um.get("quantityLimitsApply"):
-            sections.append(f"📦 **Quantity Limits:** {um.get('quantityLimitDetail', 'Yes')}")
-
-        pricing = cov.get("planPricing") or {}
-        post = pricing.get("postDeductable") or {}
-        if post.get("available"):
-            sections.append(f"💰 **Est. Cost (30-day):** **${post.get('totalPatientCost', 0):.2f}**")
-
-        note = cov.get("pricingNote", "")
-        if note:
-            sections.append(f"_{note}_")
-
-        sections.append("─" * 48)
-
-    sections.append(COVERAGE_DISCLAIMER)
-    sections.append("\nWould you like to check a different plan or look up another drug?")
-    return "\n".join(sections)
 
 
 # ===========================================================================
@@ -502,9 +251,6 @@ PLAN_TYPE_OPTIONS = [
     {"label": "Individual / Under-65 (U65)", "value": "U65"},
     {"label": "Medicare / Over-65 (O65)", "value": "O65"},
 ]
-
-# COVERAGE_DISCLAIMER removed — the LLM (AnswerComposer / ComposeAnswerSignature)
-# explains coverage display terms as part of the "coverage" response_type reply.
 
 FOLLOW_UP_ALWAYS = [
     {"label": "Check a different plan", "value": "different plan"},
@@ -560,72 +306,6 @@ def _build_follow_up_options(state: AgentState, suppress_alt: bool = False) -> l
     return opts
 
 
-def _build_multi_drug_table(drug_groups: list[dict]) -> tuple[str, list[dict]]:
-    """
-    Build a plain numbered list of drug results grouped by drug name.
-    Each entry is globally numbered so the user can reply with e.g. "1, 5, 8".
-
-    Uses plain text formatting (no markdown pipe tables) for compatibility
-    with chat UIs that don't render markdown tables.
-
-    Args:
-        drug_groups: list of {"drug_name": str, "dosage": str,
-                               "prefer_generic": bool, "drugs": list[dict]}
-
-    Returns:
-        (display_text, flat_options_list)
-        flat_options_list: [{"label": str, "value": "rowNum|drugId|drugName|origName|dosage"}, ...]
-        — stored in pending_drug_list for row-number resolution on the next turn.
-    """
-    lines: list[str] = []
-    options: list[dict] = []
-    row = 1
-
-    for group in drug_groups:
-        orig_name = group["drug_name"]
-        orig_dosage = group.get("dosage", "")
-        drugs = group.get("drugs", [])
-
-        # Group header — bold, uppercase
-        header = orig_name.upper() + (f" {orig_dosage}" if orig_dosage else "")
-        lines.append(f"\n**{header}**")
-
-        if not drugs:
-            lines.append("  ❌ No results found — check spelling.")
-            continue
-
-        for d in drugs[:10]:
-            desc = d.get("drugDescription", "")
-            name = d.get("drugName", "")
-            is_gen = d.get("isGeneric", False)
-            drug_id = str(d.get("drugId", ""))
-
-            # Pull strength from description (e.g. "30 MG", "10MG")
-            strength_match = re.search(r'\b\d+(?:\.\d+)?\s*(?:MG|MCG|ML|G)\b', desc, re.IGNORECASE)
-            strength = strength_match.group(0) if strength_match else ""
-
-            # Pull form from description
-            form_match = re.search(
-                r'\b(Oral Tablet|Oral Capsule Extended Release|Oral Capsule|'
-                r'Injection|Patch|Cream|Solution|Suspension|Inhaler)\b',
-                desc, re.IGNORECASE,
-            )
-            form = form_match.group(0) if form_match else ""
-
-            # Build compact label: "#. Name  Form  Strength  (Generic)"
-            parts = [p for p in [name, form, strength] if p]
-            label_parts = " — ".join(parts) if parts else name
-            gen_tag = "  *(Generic)*" if is_gen else ""
-            lines.append(f"  **{row}.** {label_parts}{gen_tag}")
-
-            # option value encodes all data needed to resolve on the next turn
-            opt_value = f"{row}|{drug_id}|{name}|{orig_name}|{orig_dosage}"
-            options.append({"label": f"{row}. {name} — {desc}", "value": opt_value})
-            row += 1
-
-    return "\n".join(lines), options
-
-
 def _is_covered_as_alternate(coverage_display: str) -> bool:
     """
     Return True when the plan has already resolved the searched drug to its
@@ -641,43 +321,6 @@ def _is_covered_as_alternate(coverage_display: str) -> bool:
     """
     lower = (coverage_display or "").lower()
     return "covered as generic" in lower or "covered as brand" in lower
-
-
-def _build_coverage_reply(data: dict, drug_name: str, plan_desc: str, is_branded: bool, alt_checked: bool) -> str:
-    sb = [f"Here's the coverage for **{drug_name}** on **{plan_desc}**:\n"]
-    coverage_display = data.get("coverageDisplay", "Not available")
-    sb.append(f"**Coverage:** {coverage_display}")
-    um = data.get("utilizationManagement")
-    if um:
-        if um.get("priorAuthorizationRequired"):
-            sb.append("⚠️ **Prior Authorization Required**")
-        if um.get("stepTherapyRequired"):
-            sb.append("⚠️ **Step Therapy Required**")
-        if um.get("quantityLimitsApply"):
-            detail = um.get("quantityLimitDetail", "")
-            sb.append(f"📦 **Quantity Limits:** {detail or 'Yes'}")
-    pricing = data.get("planPricing")
-    if pricing:
-        sb.append("\n**Estimated Cost (30-day supply):**")
-        post = pricing.get("postDeductable", {})
-        if post.get("available"):
-            sb.append(f"• After deductible: **${post.get('totalPatientCost', 0):.2f}**")
-    note = data.get("pricingNote", "")
-    if note:
-        sb.append(f"_{note}_")
-    # Do NOT suggest searching the alternate when the plan already resolved the
-    # drug to its generic/brand substitute ("Covered as Generic / Covered as Brand").
-    if not alt_checked and not _is_covered_as_alternate(coverage_display):
-        if is_branded:
-            gen = data.get("genericEquivalent", {})
-            if gen.get("available"):
-                sb.append(f"\n💊 Generic available: **{gen.get('drugName')}**. Check its coverage?")
-        else:
-            brand = data.get("brandEquivalent", {})
-            if brand.get("available"):
-                sb.append(f"\n💊 Brand version available: **{brand.get('drugName')}**. Check its coverage?")
-    sb.append(COVERAGE_DISCLAIMER)
-    return "\n".join(sb)
 
 
 # ===========================================================================
@@ -873,395 +516,7 @@ def orchestrate(state: AgentState) -> dict[str, Any]:
             direct_options = PLAN_TYPE_OPTIONS
 
     # ── Return orchestrate result ──────────────────────────────────────────
-    # LLM (IntentClassifier + ToolRouter) handled all routing above.
-    # ── All routing done by LLM above — dead legacy code below is skipped ──
-    if False:  # pragma: no cover — entire block is unreachable dead code
-        npi = q.strip()
-        if re.match(r"^\d{10}$", npi):
-            ctx["pharmacyNpi"] = npi
-        row_nums = re.findall(r'\b(\d+)\b', q)
-        pending_drug_opts = state.get("pending_drug_list") or []
-
-        if is_multi_drug and pending_drug_opts and row_nums and not re.search(r'[a-zA-Z]', q):
-            # User replied with row numbers — resolve by matching the encoded
-            # row number in the value string (format: "rowNum|drugId|drugName|origName|dosage")
-            # Build a lookup dict: row_num_str → opt dict
-            row_lookup: dict[str, dict] = {}
-            for opt in pending_drug_opts:
-                opt_value = opt.get("value", "")
-                first_seg = opt_value.split("|")[0]
-                if first_seg.isdigit():
-                    row_lookup[first_seg] = opt
-
-            selected_entries: list[dict] = []
-            for rnum in row_nums:
-                opt = row_lookup.get(rnum)
-                if not opt:
-                    continue
-                opt_value = opt.get("value", "")
-                parts_v = opt_value.split("|")
-                if len(parts_v) >= 3:
-                    selected_entries.append({
-                        "name": parts_v[3] if len(parts_v) > 3 else parts_v[2],
-                        "dosage": parts_v[4] if len(parts_v) > 4 else "",
-                        "prefer_generic": False,
-                        "drugId": parts_v[1],
-                        "drugName": parts_v[2],
-                    })
-
-            if selected_entries:
-                logger.info("[multi_drug] user selected %d drug(s): %s",
-                            len(selected_entries), [e["drugName"] for e in selected_entries])
-                if ctx.get("planCode"):
-                    # Plan already known → go straight to coverage
-                    combined = _handle_multi_drug_coverage(selected_entries, ctx)
-                    next_step = STEP_COVERAGE_SHOWN
-                    direct_reply = combined
-                    is_multi_drug = True
-                    direct_options = _build_follow_up_options(state, suppress_alt=True)
-                else:
-                    # Need plan → store selected drugs and fetch plans
-                    pending_multi = selected_entries
-                    year = ctx.get("year") or str(datetime.date.today().year)
-                    calls = [{"tool": "get_plans", "args": {
-                        "serviceType": ctx.get("serviceType", "U65"),
-                        "year": year,
-                    }}]
-                    next_step = STEP_PLAN_PENDING
-            else:
-                direct_reply = "I couldn't match those numbers to the drug list. Please select row numbers from the table above."
-                direct_options = pending_drug_opts
-
-        # ── Case B: single drug selected via drugId|drugName value ──────────
-        elif "|" in q and not is_multi_drug:
-            parts = q.split("|", 1)
-            ctx["drugId"] = parts[0].strip()
-            ctx["drugName"] = parts[1].strip()
-            year = ctx.get("year") or str(datetime.date.today().year)
-            service_type_b = ctx.get("serviceType", "U65")
-            if ctx.get("planCode"):
-                # Plan already known — skip plan selection, go straight to coverage
-                pharmacy_npi_b = get_gate().resolve_pharmacy_npi(ctx)
-                logger.info(
-                    "[drug_select] planCode already in ctx (%s) — skipping get_plans, calling check_drug_coverage",
-                    ctx["planCode"],
-                )
-                calls = [{"tool": "check_drug_coverage", "args": {
-                    "drugId": ctx["drugId"],
-                    "planCode": ctx["planCode"],
-                    "year": year,
-                    "serviceType": service_type_b,
-                    "pharmacyNpi": pharmacy_npi_b,
-                }}]
-                next_step = STEP_COVERAGE_SHOWN
-            else:
-                calls = [{"tool": "get_plans", "args": {"serviceType": service_type_b, "year": year}}]
-
-        else:
-            # ── Multi-drug detection ────────────────────────────────────────
-            rich_result = _get_multi_drug_extractor().forward_rich(user_message=q)
-            multi_entries = rich_result.get("drugs", [])
-            plan_hint_val = rich_result.get("plan_hint", "")
-            multi_names = [d["name"] for d in multi_entries]
-
-            if len(multi_entries) >= 2:
-                logger.info("[multi_drug] %d drugs in DRUG step: %s  plan_hint=%r",
-                            len(multi_entries), multi_names, plan_hint_val)
-                is_multi_drug = True
-
-                if ctx.get("planCode") or plan_hint_val:
-                    # Plan known or hinted → immediately run coverage for all
-                    combined = _handle_multi_drug_coverage(multi_entries, ctx, plan_hint=plan_hint_val)
-                    next_step = STEP_COVERAGE_SHOWN
-                    direct_reply = combined
-                    direct_options = _build_follow_up_options(state, suppress_alt=True)
-                else:
-                    # No plan yet → search all drugs, build table, let user select rows
-                    drug_groups: list[dict] = []
-                    for entry in multi_entries:
-                        dname = entry.get("name", "")
-                        ddosage = entry.get("dosage", "")
-                        try:
-                            sr = ToolRegistry().execute("search_drugs", {
-                                "name": dname,
-                                "serviceType": ctx.get("serviceType", "U65"),
-                            })
-                            drugs_found = sr.get("drugs", [])
-                            drug_groups.append({
-                                "drug_name": dname,
-                                "dosage": ddosage,
-                                "prefer_generic": entry.get("prefer_generic", False),
-                                "drugs": drugs_found,
-                            })
-                        except Exception as _e:
-                            logger.warning("Search failed for %r: %s", dname, _e)
-                            drug_groups.append({
-                                "drug_name": dname,
-                                "dosage": ddosage,
-                                "prefer_generic": False,
-                                "drugs": [],
-                            })
-
-                    list_text, all_opts = _build_multi_drug_table(drug_groups)
-                    total_rows = len(all_opts)
-                    intro = (
-                            _t(
-                                "multi_drug_table_intro",
-                                ctx,
-                                extra=f"drug_count={len(multi_entries)} total_rows={total_rows}",
-                            )
-                            + "\n" + list_text
-                    )
-                    pending_drug = all_opts  # stored for row-number resolution
-                    pending_multi = []  # populated once user picks rows
-                    next_step = STEP_DRUG_PENDING
-                    direct_reply = intro
-                    # Send all_opts so the frontend can render the checkable table.
-                    # The isDrugSelectionOpts() detector in index.html keys on the
-                    # "rowNum|drugId|drugName|origName|dosage" value format — it will
-                    # render a checkbox table, NOT loose pill buttons.
-                    direct_options = all_opts
-
-            else:
-                # ── Single drug: existing logic ─────────────────────────────
-                is_multi_drug = False
-                drug_name = _parse_drug_name(q)
-                if drug_name:
-                    # Preserve plan_hint extracted by forward_rich so normalize_results
-                    # can auto-select the plan without showing the full list to the user.
-                    if plan_hint_val:
-                        ctx["_plan_hint"] = plan_hint_val
-                        logger.info("[single_drug] plan_hint stored: %r", plan_hint_val)
-                    calls = [{"tool": "search_drugs",
-                              "args": {"name": drug_name, "serviceType": ctx.get("serviceType", "U65")}}]
-                    next_step = STEP_DRUG_PENDING
-                else:
-                    direct_reply = _t("drug_name_required", ctx)
-
-    if False:  # DEAD — remove this block; LLM routing handles everything above
-        if "|" in q:
-            parts = q.split("|", 1)
-            ctx["planCode"] = parts[0].strip()
-            ctx["planDescription"] = parts[1].strip()
-        else:
-            # Free-text input (e.g. "plans please", "BCBS") — try to fuzzy-match
-            # against the saved plan list. If nothing matches, re-show the list.
-            pending_plan_opts = state.get("pending_plan_list") or []
-            raw_plans = []
-            for opt in pending_plan_opts:
-                v = opt.get("value", "")
-                if "|" in v:
-                    pc, pd = v.split("|", 1)
-                    raw_plans.append({"planCode": pc.strip(), "planDescription": pd.strip()})
-
-            matched = _match_plan_hint(q, raw_plans) if raw_plans else None
-            if matched:
-                ctx["planCode"] = matched["planCode"]
-                ctx["planDescription"] = matched["planDescription"]
-                logger.info(
-                    "[PLAN_PENDING] free-text %r matched → planCode=%s planDesc=%s",
-                    q, ctx["planCode"], ctx["planDescription"],
-                )
-            else:
-                logger.info("[PLAN_PENDING] free-text %r did not match any plan — re-showing list", q)
-                return {
-                    "session_context": ctx,
-                    "conversation_step": STEP_PLAN_PENDING,
-                    "selected_tool_calls": [],
-                    "is_multi_drug_session": is_multi_drug,
-                    "pending_multi_drug_entries": pending_multi,
-                    "pending_drug_list": pending_drug,
-                    "pending_plan_list": pending_plan_opts,
-                    "intent": step,
-                    "intent_reasoning": "unrecognised plan text — re-showing plan list",
-                    "answer": _t("plan_selection_unrecognised", ctx),
-                    "response_options": pending_plan_opts,
-                    "steps_executed": state.get("steps_executed", []) + ["orchestrate"],
-                    "messages": [HumanMessage(content=q)] if q else [],
-                }
-
-        service_type = ctx.get("serviceType") or "U65"
-        pharmacy_npi = get_gate().resolve_pharmacy_npi(ctx)
-
-        if is_multi_drug and pending_multi:
-            # ── Multi-drug: run coverage for all selected drugs at once ──────
-            combined = _handle_multi_drug_coverage(pending_multi, ctx)
-            next_step = STEP_COVERAGE_SHOWN
-            direct_reply = combined
-            # Keep pending_multi intact — needed if user clicks "different plan" again
-            direct_options = _build_follow_up_options(state, suppress_alt=True)
-
-        elif is_multi_drug and not pending_multi:
-            # ── Multi-drug session but pending_multi was lost — rebuild from ctx ──
-            # Safety net: pending_multi_drug_entries should always be populated when
-            # is_multi_drug=True, but if it was cleared (e.g. old session state),
-            # fall back to whatever single drug is known in ctx rather than silently
-            # dropping to single-drug coverage without warning.
-            logger.warning("[PLAN_PENDING] is_multi_drug=True but pending_multi empty — rebuilding from ctx")
-            drug_id = ctx.get("drugId", "").strip()
-            drug_name = ctx.get("drugName", "").strip()
-            if drug_id and drug_name:
-                rebuilt = [{"name": drug_name, "dosage": "", "prefer_generic": False,
-                            "drugId": drug_id, "drugName": drug_name}]
-                combined = _handle_multi_drug_coverage(rebuilt, ctx)
-                next_step = STEP_COVERAGE_SHOWN
-                direct_reply = combined
-                pending_multi = rebuilt  # restore so next "different plan" works
-                direct_options = _build_follow_up_options(state, suppress_alt=True)
-            else:
-                next_step = STEP_DRUG_SELECTED
-                direct_reply = _t("ask_drug_name_for_plan", ctx)
-                direct_options = []
-
-        elif ctx.get("drugId", "").strip():
-            # ── Single drug with known drugId: normal coverage check ──────────
-            calls = [{"tool": "check_drug_coverage", "args": {
-                "drugId": ctx.get("drugId", ""),
-                "planCode": ctx.get("planCode", ""),
-                "year": ctx.get("year", str(datetime.date.today().year)),
-                "serviceType": service_type,
-                "pharmacyNpi": pharmacy_npi,
-            }}]
-            next_step = STEP_COVERAGE_SHOWN
-
-        else:
-            # ── drugId missing — ask user to re-select ────────────────────────
-            logger.warning("[PLAN_PENDING] drugId missing and no pending_multi — redirecting to drug selection")
-            next_step = STEP_DRUG_SELECTED
-            direct_reply = _t("ask_drug_name_for_plan", ctx)
-            direct_options = []
-
-    elif False:  # DEAD — was STEP_COVERAGE_SHOWN; LLM routing handles everything
-        follow = _detect_follow_up(q, state)
-        service_type = ctx.get("serviceType") or "U65"
-        pharmacy_npi = get_gate().resolve_pharmacy_npi(ctx)
-
-        # ── Multi-drug detection on follow-up (new multi-drug request) ───────
-        if ctx.get("planCode") and follow not in ("generic", "brand", "different_plan", "change_type"):
-            rich_result2 = _get_multi_drug_extractor().forward_rich(user_message=q)
-            multi_entries2 = rich_result2.get("drugs", [])
-            plan_hint2 = rich_result2.get("plan_hint", "")
-            multi_names2 = [d["name"] for d in multi_entries2]
-            if len(multi_entries2) >= 2:
-                logger.info("[multi_drug] detected %d drugs: %s  plan_hint=%r",
-                            len(multi_entries2), multi_names2, plan_hint2)
-                combined = _handle_multi_drug_coverage(multi_entries2, ctx, plan_hint=plan_hint2)
-                next_step = STEP_COVERAGE_SHOWN
-                direct_reply = combined
-                direct_options = _build_follow_up_options(state, suppress_alt=True)
-                # Convert the resolved drug entries into the pending_multi format so
-                # "look for another plan for the above drugs" can re-run them correctly.
-                resolved_multi = [
-                    {"name": d.get("name", ""), "dosage": d.get("dosage", ""),
-                     "prefer_generic": d.get("prefer_generic", False),
-                     "drugId": d.get("drugId", ""), "drugName": d.get("drugName", "")}
-                    for d in multi_entries2
-                ]
-                return {
-                    "session_context": ctx,
-                    "conversation_step": next_step,
-                    "selected_tool_calls": [],
-                    "is_multi_drug_session": True,
-                    "pending_multi_drug_entries": resolved_multi,
-                    "intent": "multi_drug_coverage",
-                    "intent_reasoning": f"multi-drug: {multi_names2}",
-                    "answer": direct_reply,
-                    "response_options": direct_options,
-                    "steps_executed": state.get("steps_executed", []) + ["orchestrate_multi_drug"],
-                    "messages": [HumanMessage(content=q)] if q else [],
-                }
-
-        # ── Route on classified follow-up intent ──────────────────────────
-        if not is_multi_drug and follow in ("generic", "brand"):
-            # ── Generic / brand swap (single-drug session only) ───────────
-            alt_id = state.get("generic_equivalent_drug_id") if follow == "generic" else state.get(
-                "brand_equivalent_drug_id")
-            alt_name = state.get("generic_equivalent_drug_name") if follow == "generic" else state.get(
-                "brand_equivalent_drug_name")
-            ctx["drugId"] = alt_id or ""
-            ctx["drugName"] = alt_name or ""
-            calls = [{"tool": "check_drug_coverage", "args": {
-                "drugId": alt_id or "",
-                "planCode": ctx.get("planCode", ""),
-                "year": ctx.get("year", str(datetime.date.today().year)),
-                "serviceType": service_type,
-                "pharmacyNpi": pharmacy_npi,
-            }}]
-            next_step = STEP_COVERAGE_SHOWN
-
-        elif follow == "new_drug_search":
-            # ── User asked to look up a new drug (free-text, LLM detected) ─
-            # Extract drug(s) from the message using DSPy + Bedrock
-            rich = _get_multi_drug_extractor().forward_rich(user_message=q)
-            extracted = rich.get("drugs", [])
-
-            # Clear previous drug & plan so the workflow re-runs cleanly
-            ctx.pop("drugId", None)
-            ctx.pop("drugName", None)
-            is_multi_drug = False
-            pending_multi = []
-
-            if len(extracted) >= 2:
-                # Multiple drugs → re-enter multi-drug flow
-                is_multi_drug = True
-                if ctx.get("planCode"):
-                    combined = _handle_multi_drug_coverage(extracted, ctx, plan_hint=rich.get("plan_hint", ""))
-                    next_step = STEP_COVERAGE_SHOWN
-                    direct_reply = combined
-                    direct_options = _build_follow_up_options(state, suppress_alt=True)
-                else:
-                    # Need plan selection — search all drugs, show table
-                    next_step = STEP_DRUG_SELECTED
-                    direct_reply = _t("multi_drug_search_expired", ctx)
-            elif len(extracted) == 1:
-                # Single drug → search it; pass full user message so DSPy
-                # auto-selection gets the dosage/form qualifier
-                drug_name_extracted = extracted[0].get("name", "")
-                if drug_name_extracted:
-                    calls = [{"tool": "search_drugs", "args": {
-                        "name": drug_name_extracted,
-                        "serviceType": ctx.get("serviceType", "U65"),
-                    }}]
-                    next_step = STEP_DRUG_PENDING
-                    logger.info("[follow_up] new_drug_search → search_drugs name=%r", drug_name_extracted)
-                else:
-                    direct_reply = _t("ask_drug_name", ctx)
-                    direct_options = _build_follow_up_options(state, suppress_alt=is_multi_drug)
-            else:
-                # LLM said new_drug_search but couldn't extract a name
-                direct_reply = _t("drug_name_required", ctx)
-                next_step = STEP_DRUG_SELECTED
-                direct_options = []
-
-        elif follow == "different_plan":
-            # ── Check same drug(s) on a different plan ────────────────────
-            # Clear only the plan — preserve drug selection (single or multi).
-            # is_multi_drug and pending_multi are intentionally kept so that
-            # STEP_PLAN_PENDING can re-run coverage for the same drugs on the
-            # new plan without asking the user to re-select.
-            ctx.pop("planCode", None)
-            ctx.pop("planDescription", None)
-            year = ctx.get("year") or str(datetime.date.today().year)
-            calls = [{"tool": "get_plans", "args": {"serviceType": service_type, "year": year}}]
-
-        elif follow == "different_drug":
-            # ── Start fresh drug lookup ───────────────────────────────────
-            ctx.pop("drugId", None)
-            ctx.pop("drugName", None)
-            ctx.pop("planCode", None)
-            ctx.pop("planDescription", None)
-            is_multi_drug = False
-            pending_multi = []
-            next_step = STEP_DRUG_SELECTED
-            direct_reply = _t("different_drug", ctx)
-
-        elif follow == "change_type":
-            return _do_reset(state)
-
-        else:
-            # ── Nothing matched — genuine unknown input ────────────────────
-            direct_reply = _t("unknown_input", ctx)
-            direct_options = _build_follow_up_options(state, suppress_alt=is_multi_drug)
+    # DSPy intent classification and tool routing handled all orchestration above.
 
     return {
         "session_context": ctx,
@@ -2009,5 +1264,5 @@ class _SequentialWorkflow:
         return state
 
 
-# Public singleton — imported by service.py exactly as before
+# Public singleton used by the router/orchestrator compatibility path.
 compiled_workflow = _SequentialWorkflow()

@@ -33,14 +33,16 @@ import logging
 from dataclasses import dataclass, field
 from typing import Literal
 
+from app.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants (mirror Java DrugCoverageOrchestrationService / McpProperties)
 # ---------------------------------------------------------------------------
 
-O65_DEFAULT_NPI     = "0000000000"   # injected by orchestration service for O65
-FALLBACK_RETAIL_NPI = "1596487235"   # retail fallback for U65 (dev/test only)
+O65_DEFAULT_NPI = "0000000000"   # default only; runtime value comes from config
+FALLBACK_RETAIL_NPI = ""         # default only; runtime value comes from config
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +140,7 @@ class PlanTypeGate:
             return PharmacyRequirement(
                 required=False,
                 reason="O65/Medicare members use the system default pharmacy NPI.",
-                npi_if_not_required=O65_DEFAULT_NPI,
+                npi_if_not_required=get_settings().o65_default_pharmacy_npi,
             )
         # serviceType not set yet
         return PharmacyRequirement(
@@ -151,17 +153,19 @@ class PlanTypeGate:
         Return the pharmacyNpi to use for check_drug_coverage.
 
         Decision table:
-          O65 → always O65_DEFAULT_NPI  (ignores anything in ctx)
-          U65 → ctx["pharmacyNpi"] if present, else FALLBACK_RETAIL_NPI
-          unknown serviceType → FALLBACK_RETAIL_NPI
+          O65 → configured O65_DEFAULT_PHARMACY_NPI  (ignores anything in ctx)
+          U65 → ctx["pharmacyNpi"] if present, else configured U65 fallback NPI
+          unknown serviceType → configured U65 fallback NPI if present
 
-        This method NEVER returns an empty string.
+        This method may return an empty string for U65 when no pharmacy has
+        been selected and no development fallback is configured.
         """
         service_type = (ctx.get("serviceType") or "").upper()
+        settings = get_settings()
 
         if service_type == "O65":
             logger.debug("[gate] resolve_pharmacy_npi: O65 → default NPI")
-            return O65_DEFAULT_NPI
+            return settings.o65_default_pharmacy_npi
 
         # U65 or unknown
         npi = (ctx.get("pharmacyNpi") or "").strip()
@@ -169,10 +173,15 @@ class PlanTypeGate:
             logger.debug("[gate] resolve_pharmacy_npi: U65 → ctx NPI=%s", npi)
             return npi
 
-        logger.warning(
-            "[gate] resolve_pharmacy_npi: U65 pharmacyNpi missing — using fallback NPI"
-        )
-        return FALLBACK_RETAIL_NPI
+        fallback_npi = settings.u65_fallback_pharmacy_npi.strip()
+        if fallback_npi:
+            logger.warning(
+                "[gate] resolve_pharmacy_npi: U65 pharmacyNpi missing - using configured fallback NPI"
+            )
+            return fallback_npi
+
+        logger.warning("[gate] resolve_pharmacy_npi: U65 pharmacyNpi missing and no fallback configured")
+        return ""
 
     def check_coverage_readiness(self, ctx: dict) -> CoverageReadiness:
         """
@@ -197,12 +206,11 @@ class PlanTypeGate:
 
         # pharmacy — U65 only
         npi = self.resolve_pharmacy_npi(ctx)
-        if service_type == "U65" and npi == FALLBACK_RETAIL_NPI:
-            # Fallback NPI is a signal that the user hasn't selected a pharmacy yet.
-            # We allow it through (backend degraded mode) but log a warning.
+        if service_type == "U65" and not npi:
             logger.warning(
-                "[gate] U65 pharmacyNpi not yet collected — coverage call will use fallback NPI"
+                "[gate] U65 pharmacyNpi not yet collected - coverage is not ready"
             )
+            missing.append("pharmacyNpi")
 
         if missing:
             # Decide which gate_action applies

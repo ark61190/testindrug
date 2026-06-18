@@ -187,11 +187,14 @@ class SelectToolsSignature(dspy.Signature):
         planCode    — from session_context["planCode"]
         year        — from session_context["year"] (current year if missing)
         serviceType — from session_context["serviceType"]
-        pharmacyNpi — O65: always "0000000000"; U65: session_context["pharmacyNpi"]
+        pharmacyNpi — U65: session_context["pharmacyNpi"] from Pharmacy Tool.
+                      O65: use session_context["o65_default_pharmacy_npi"] if present,
+                      otherwise leave blank and the execution gate will inject
+                      the configured default.
       EXAMPLE (O65 – original drug):
-        [{"tool": "check_drug_coverage", "args": {"drugId": "57844-0110-01", "planCode": "D122Y59R", "year": "2026", "serviceType": "O65", "pharmacyNpi": "0000000000"}}]
+        [{"tool": "check_drug_coverage", "args": {"drugId": "57844-0110-01", "planCode": "D122Y59R", "year": "2026", "serviceType": "O65", "pharmacyNpi": "<configured_o65_default>"}}]
       EXAMPLE (O65 – user asked "check the generic equivalent", generic_equivalent_drug_id="12345-678-90"):
-        [{"tool": "check_drug_coverage", "args": {"drugId": "12345-678-90", "planCode": "D122Y59R", "year": "2026", "serviceType": "O65", "pharmacyNpi": "0000000000"}}]
+        [{"tool": "check_drug_coverage", "args": {"drugId": "12345-678-90", "planCode": "D122Y59R", "year": "2026", "serviceType": "O65", "pharmacyNpi": "<configured_o65_default>"}}]
       EXAMPLE (U65):
         [{"tool": "check_drug_coverage", "args": {"drugId": "57844-0110-01", "planCode": "D122Y59R", "year": "2026", "serviceType": "U65", "pharmacyNpi": "1234567890"}}]
 

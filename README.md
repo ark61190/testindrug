@@ -1,277 +1,244 @@
-# Prime Drug Formulary AI Agent
+# Prime Drug Formulary Chat Agent
 
-A **FastAPI + LangGraph + DSPy + AWS Bedrock** agent that answers drug
-formulary and coverage questions for BCBS Alabama members.
+Prime Drug Formulary Chat Agent is a FastAPI, DSPy, AWS Bedrock, and MCP-based chat agent for prescription drug formulary questions. It helps users check drug coverage, plan availability, tiers, utilization restrictions, pharmacy-based U65 pricing, and formulary alternatives using MCP tool outputs as the source of truth.
 
-It wraps the existing Java Spring Boot MCP server
-(`prime-drug-rest-api`) and adds AI reasoning on top.
+This is not a clinical or medical advice chatbot. Responses are limited to formulary and coverage decision support.
 
----
+## What This Project Does
 
-## Architecture
-User Question (POST /chat)
-│
-▼
-┌─────────────────────────────────────────────────────┐
-│                  LangGraph Workflow                  │
-│                                                     │
-│  1. classify_intent   ← DSPy IntentClassifier       │
-│  2. route_tools       ← DSPy ToolRouter             │
-│  3. execute_tools     ← ToolRegistry → MCP Server   │
-│  4. normalize_results ← session context merge       │
-│  5. compose_answer    ← DSPy AnswerComposer          │
-└─────────────────────────────────────────────────────┘
-│
-▼
-Structured JSON Response
+The application accepts chat messages, uses DSPy modules to interpret intent and entities, plans MCP tool calls, executes tools against the Java-backed MCP server, and returns grounded answers. It supports human-readable chat responses and structured JSON responses for parent orchestrators or API clients.
 
-**All reasoning is in DSPy** (`app/dspy_modules.py`). No hardcoded
-prompts exist in graph nodes.
+## Drug Formulary Chat Agent
 
-**AWS Bedrock** is the only LLM backend — accessed exclusively via
-`boto3` through `app/bedrock_client.py`.
+A drug formulary chat agent answers questions such as:
 
----
+- Is a drug covered?
+- What tier is it on?
+- Does it require prior authorization, step therapy, or quantity limits?
+- What plans cover it?
+- What will it cost for a U65 member at a selected pharmacy?
+- Are formulary alternatives returned by the coverage tool?
+
+The agent must not recommend treatment, diagnose conditions, or advise a member to take or stop medication.
+
+## U65 And O65
+
+`U65` means Individual or Under-65 coverage. U65 pricing is pharmacy-based, so the agent must resolve a pharmacy before asking for coverage/pricing.
+
+`O65` means Medicare or Over-65 coverage. O65 does not use the Pharmacy Tool. The coverage tool still requires a `pharmacyNpi`, so the agent injects `O65_DEFAULT_PHARMACY_NPI` from configuration. O65 responses should not show pricing unless the Coverage Tool explicitly returns valid pricing.
+
+## Tool Orchestration Flow
+
+### U65 Flow
+
+1. Parse user request with DSPy.
+2. Extract drug names, year, service type, ZIP code, radius, and plan hints.
+3. Ask a follow-up if required fields are missing.
+4. Call Pharmacy Tool with ZIP/radius.
+5. Call Search Drugs Tool once per drug.
+6. Call Get Plans Tool for service type and year.
+7. Call Coverage Tool once per drug with `drugId`, `planCode`, `year`, `serviceType=U65`, and `pharmacyNpi` from the Pharmacy Tool.
+8. Generate a grounded response with structured JSON metadata.
+
+### O65 Flow
+
+1. Parse user request with DSPy.
+2. Extract drug names, year, service type, and plan hints.
+3. Ask a follow-up if required fields are missing.
+4. Call Search Drugs Tool once per drug.
+5. Call Get Plans Tool for service type and year.
+6. Do not call Pharmacy Tool.
+7. Call Coverage Tool once per drug with configured `O65_DEFAULT_PHARMACY_NPI`.
+8. Generate a grounded response without invented pricing.
+
+### Multiple Drug Flow
+
+For multi-drug queries, the planner searches each drug and checks coverage separately. Partial failures are preserved so one failed drug lookup does not hide successful results for other drugs.
+
+## MCP Tools
+
+The Java REST APIs are exposed to the agent through MCP tools. The agent treats MCP tools as capabilities discovered from `/tools/list` and invoked through `/tools/call`.
+
+Required tools:
+
+- Search Drugs Tool: resolves `drugId` from a drug name and service type.
+- Get Plans Tool: resolves available plans for `serviceType` and `year`.
+- Pharmacy Tool: resolves `pharmacyNpi` from ZIP/radius for U65 only.
+- Coverage Tool: returns grounded coverage, tier, restrictions, pricing, and alternatives.
+
+Tool names are configuration-driven:
+
+- `TOOL_SEARCH_DRUGS`
+- `TOOL_GET_PLANS`
+- `TOOL_FIND_PHARMACY`
+- `TOOL_CHECK_COVERAGE`
+- `TOOL_START_SESSION`
+
+The registry also normalizes common argument aliases before invoking MCP.
+
+## DSPy Modules
+
+DSPy owns natural-language reasoning and generation. The project includes modules for:
+
+- `IntentParser`: classifies coverage, pricing, restrictions, alternatives, comparison, and general intents.
+- `EntityExtractor`: extracts drug names, service type, year, ZIP, radius, plan hints, and request flags.
+- `ClarificationPlanner`: asks focused follow-ups for missing fields.
+- `ToolPlanner`: selects MCP tools from capability metadata.
+- `ToolExecutionPlanner`: resolves planned tool dependencies.
+- `CoverageReasoner`: reasons over coverage outputs.
+- `ResponseSynthesizer`: generates grounded human-readable and structured responses.
+- `FollowUpProgram`: proposes safe next actions.
+
+Legacy compatibility modules remain in `app/dspy_modules.py` while new modular programs live in `app/dspy_programs/`.
+
+## LangChain Usage
+
+LangChain is used only where useful for tool wrappers and integration plumbing. Business reasoning stays in DSPy and domain policy layers.
+
+## AWS Bedrock Usage
+
+AWS Bedrock is the managed LLM provider. DSPy uses `BedrockLM`, which routes through the provider factory in `app/llm/`. Model settings and failover candidates are configuration-driven.
+
+## Grounding And Safety
+
+Final answers must be grounded in MCP outputs. If a field is not returned by MCP, the agent should say it is unavailable rather than inventing it.
+
+Every response should include this boundary:
+
+> This response is for formulary and coverage decision support only and is not medical advice.
+
+## Missing Inputs
+
+The agent asks focused follow-ups for missing data:
+
+- Missing service type: ask U65 or O65.
+- Missing drug name: ask which drug to check.
+- Missing year with no default configured: ask for plan year.
+- Missing U65 ZIP/radius: ask for pharmacy search details.
+- Invalid ZIP: ask for a valid 5-digit ZIP.
 
 ## Project Structure
-prime-drug-agent/
-├── app/
-│   ├── main.py              # FastAPI app factory + lifespan
-│   ├── config.py            # Settings from .env
-│   ├── schemas.py           # Pydantic v2 request/response models
-│   ├── bedrock_client.py    # boto3 Bedrock wrapper
-│   ├── dspy_bedrock.py      # DSPy LM adapter for Bedrock
-│   ├── dspy_modules.py      # DSPy Signatures + Modules (no hardcoded prompts)
-│   ├── tools/
-│   │   ├── base.py          # Abstract BaseTool
-│   │   ├── registry.py      # Singleton ToolRegistry
-│   │   ├── start_session.py
-│   │   ├── search_drugs.py
-│   │   ├── get_plans.py
-│   │   ├── find_pharmacy.py
-│   │   └── check_drug_coverage.py
-│   ├── graph/
-│   │   ├── state.py         # AgentState TypedDict
-│   │   └── workflow.py      # LangGraph graph definition
-│   └── routers/
-│       ├── health.py        # GET  /health
-│       ├── tools_router.py  # GET  /tools/list, POST /tools/call
-│       └── chat.py          # POST /chat
-├── tests/
-│   ├── test_tools.py
-│   ├── test_graph.py
-│   └── test_api.py
-├── requirements.txt
-├── .env.example
-├── run.py
-└── README.md
 
+```text
+app/
+  main.py                      FastAPI app factory
+  agent/
+    orchestrator.py            Central sub-agent turn boundary
+    formulary_planner.py       Structured MCP tool planning
+  dspy_programs/
+    signatures.py              Compact DSPy signatures
+    modules.py                 Modular DSPy programs
+    optimizers.py              DSPy optimizer hooks
+  graph/
+    workflow.py                Legacy-compatible sequential workflow
+    state.py                   Agent state schema
+  llm/
+    base.py                    LLM provider contracts
+    bedrock.py                 Bedrock provider
+    factory.py                 Provider factory
+  memory/
+    store.py                   Memory abstraction
+  knowledge/
+    retrieval.py               RAG abstraction
+  observability/
+    tracing.py                 Trace context
+  orchestration/
+    plan_type_gate.py          U65/O65 policy gate
+  routers/
+    chat.py                    UI chat endpoint
+    structured_chat.py         Structured /chat endpoint
+    tools.py                   MCP capability endpoints
+    health.py                  Health endpoint
+  tools/
+    registry.py                MCP tool capability registry
+docs/
+  architecture-assessment.md
+  TECH_GUIDE.md
+tests/
+```
 
----
-
-## Quickstart
-
-### 1. Prerequisites
-
-- Python 3.11+
-- Java MCP server running (`prime-drug-rest-api` on port 8080)
-- AWS credentials with Bedrock access
-
-### 2. Install
+## Run Locally
 
 ```bash
-cd prime-drug-agent
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS/Linux
-source .venv/bin/activate
-
+cd /Users/ranjithkumaradepu/Documents/AI_APPS/prime-drug-agent
+python -m venv .venv-mac
+source .venv-mac/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 ```
 
-### 3. Configure
+Edit `.env`, then run:
 
 ```bash
-cp .env.example .env
-# Edit .env with your AWS credentials and MCP server URL
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### 4. Run
+or:
 
 ```bash
 python run.py
 ```
 
-Server starts at `http://localhost:8000`
+Open:
 
-- Swagger UI: `http://localhost:8000/docs`
-- ReDoc:       `http://localhost:8000/redoc`
-
----
-
-## API Endpoints
-
-| Method | Path           | Description                              |
-|--------|----------------|------------------------------------------|
-| GET    | `/health`      | Liveness check + Bedrock connectivity    |
-| GET    | `/tools/list`  | List all registered tools + schemas      |
-| POST   | `/tools/call`  | Invoke any tool directly                 |
-| POST   | `/chat`        | Full AI agent conversation turn          |
-
----
-
-## Chat Request / Response
-
-**Request**
-```json
-{
-  "question": "Is Adderall covered on my Blue Advantage Bronze plan?",
-  "session_context": {
-    "serviceType": "U65",
-    "drugId": "57844-0105-01",
-    "planCode": "EAKTQCCBR",
-    "year": "2026",
-    "pharmacyNpi": "1596487235"
-  }
-}
-```
-
-**Response**
-```json
-{
-  "question": "Is Adderall covered on my Blue Advantage Bronze plan?",
-  "intent": "coverage_check",
-  "intent_reasoning": "User asked about coverage for a specific drug on a named plan.",
-  "tools_called": [
-    {
-      "tool": "check_drug_coverage",
-      "args": { "drugId": "57844-0105-01", "planCode": "EAKTQCCBR", "year": "2026", "serviceType": "U65", "pharmacyNpi": "1596487235" },
-      "result": {
-        "found": true,
-        "covered": true,
-        "coverageDisplay": "Covered – Tier 3 (Preferred Brand)",
-        "tierCode": "TIER_3",
-        "planPricing": { "postDeductable": { "available": true, "totalPatientCost": 45.00 } }
-      },
-      "success": true
-    }
-  ],
-  "answer": "Great news! Adderall is covered on your Blue Advantage Bronze plan at Tier 3 (Preferred Brand). Your estimated out-of-pocket cost at your selected pharmacy is $45.00.",
-  "suggested_next_steps": ["Confirm your pharmacy selection", "Review quantity limit details"],
-  "updated_session_context": { "serviceType": "U65", "drugId": "57844-0105-01", "planCode": "EAKTQCCBR" },
-  "steps_executed": ["classify_intent", "route_tools", "execute_tools", "normalize_results", "compose_answer"],
-  "errors": []
-}
-```
-
----
-
-## Conversation Flow
-
-The agent enforces the same flow as the Java MCP server:
-
-**U65 (Individual)**
-start_session → find_pharmacy → search_drugs → get_plans → check_drug_coverage
-
-**O65 (Medicare)**
-start_session → search_drugs → get_plans → check_drug_coverage
-
-
----
-
-## Adding a New Tool
-
-1. Create `app/tools/my_new_tool.py` extending `BaseTool`
-2. Set `name`, `description`, `parameters_schema`
-3. Implement `execute(args) -> dict`
-4. Register it in `app/main.py` inside `lifespan`
-
-No other changes needed — the registry, `/tools/list`, and graph
-pick it up automatically.
-
----
-
-## Running Tests
-
-```bash
-pytest tests/ -v
-```
-
----
+- API docs: http://localhost:8000/docs
+- Health: http://localhost:8000/health
+- Structured chat: `POST /chat`
+- UI chat: `POST /prime-drug-rest-api/druglookup/chat`
 
 ## Environment Variables
 
-| Variable              | Required | Default                                        | Description                          |
-|-----------------------|----------|------------------------------------------------|--------------------------------------|
-| `AWS_REGION`          | Yes      | `us-east-1`                                    | AWS region for Bedrock               |
-| `AWS_ACCESS_KEY_ID`   | Yes      | —                                              | AWS access key                       |
-| `AWS_SECRET_ACCESS_KEY` | Yes    | —                                              | AWS secret key                       |
-| `AWS_SESSION_TOKEN`   | No       | —                                              | For temporary credentials            |
-| `BEDROCK_MODEL_ID`    | No       | `anthropic.claude-3-5-sonnet-20241022-v2:0`    | Bedrock model to use                 |
-| `MCP_BASE_URL`        | Yes      | `http://localhost:8080`                        | Java MCP server base URL             |
-| `LOG_LEVEL`           | No       | `INFO`                                         | Python log level                     |
-| `APP_ENV`             | No       | `development`                                  | Enables hot-reload when development  |
+| Variable | Purpose |
+|---|---|
+| `AWS_REGION` | Bedrock region |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | AWS credentials for local development |
+| `BEDROCK_MODEL_ID` | Primary Bedrock model |
+| `BEDROCK_FAILOVER_MODEL_IDS` | Optional comma-separated failover model IDs |
+| `LLM_PROVIDER` | Defaults to `bedrock` |
+| `DEFAULT_COVERAGE_YEAR` | Optional default year; if absent, agent should ask when year is required |
+| `MCP_BASE_URL` | Direct MCP base URL |
+| `USE_KONG` / `KONG_BASE_URL` / `KONG_API_KEY` | Kong routing and auth |
+| `MCP_REQUEST_TIMEOUT` | Tool timeout |
+| `MCP_MAX_RETRIES` | Tool retries |
+| `MCP_DISCOVERY_REQUIRED` | Fail startup if tool discovery fails |
+| `TOOL_SEARCH_DRUGS` | MCP Search Drugs tool name |
+| `TOOL_GET_PLANS` | MCP Get Plans tool name |
+| `TOOL_FIND_PHARMACY` | MCP Pharmacy tool name |
+| `TOOL_CHECK_COVERAGE` | MCP Coverage tool name |
+| `TOOL_START_SESSION` | MCP session tool name |
+| `DEFAULT_PHARMACY_RADIUS` | Optional U65 pharmacy radius default |
+| `O65_DEFAULT_PHARMACY_NPI` | Configured O65 coverage NPI |
+| `U65_FALLBACK_PHARMACY_NPI` | Optional dev-only U65 fallback NPI; leave blank in production |
+| `ENABLE_DIRECT_TOOL_ENDPOINT` | Enable `/tools/call` for local/admin testing |
+| `LANGSMITH_TRACING` | Enables tracing correlation when configured |
+| `LOG_LEVEL` | Logging level |
+| `APP_ENV` | Runtime environment |
 
-Key Design Decisions (continued from README)
+## Run Tests
 
-**DSPy owns all reasoning** — `IntentClassifier`, `ToolRouter`, and `AnswerComposer`
-are DSPy `ChainOfThought` modules. Graph nodes contain zero prompt strings.
+```bash
+pytest -q
+```
 
-**ToolRegistry is a singleton** — one import, one instance, zero duplication.
-New tools are auto-discovered at startup with no graph changes required.
+The evaluation-style planner tests are in `tests/test_formulary_planner.py`.
 
-**BedrockLM wraps boto3 only** — no LangChain Bedrock, no Anthropic SDK.
-All LLM traffic goes through `app/bedrock_client.invoke_model()`.
+## Add A New MCP Tool
 
-**Session context travels with every turn** — callers pass back the
-`updated_session_context` from each response so the agent always knows
-serviceType, drugId, planCode, and pharmacyNpi across multi-turn conversations.
+1. Expose the backend capability through the MCP server.
+2. Confirm it appears in `/tools/list`.
+3. Add or override the tool name in `.env` if needed.
+4. Update DSPy capability planning examples/evaluations.
+5. Add evaluation scenarios that verify when the tool should and should not be called.
 
-**MCP-style extensibility** — any new tool subclassing `BaseTool` is
-immediately available on `/tools/list` and callable by the graph.
+No direct UI or API code should invoke tools.
 
-Complete app/graph/workflow.py — should_execute_tools note
-One important clarification: the conditional edge function should_execute_tools correctly skips execute_tools and normalize_results when there are no tool calls. The graph edges are:
-route_tools ──[has tools]──► execute_tools ──► normalize_results ──► compose_answer
-──[no tools] ──────────────────────────────────────────► compose_answer
+## Add A New Evaluation Query
 
-This is handled by the add_conditional_edges call in build_workflow() — no changes needed.
+1. Add an `EvaluationScenario` in `app/evaluation/scenarios.py`.
+2. Provide the expected structured entities, expected tools, forbidden tools, and clarification fields.
+3. Add assertions in `tests/test_formulary_planner.py` if the case introduces new behavior.
+4. Later, add DSPy examples for optimizer training once a curated dataset is available.
 
-#bash
-# Terminal 1 — start the Java MCP server (existing Spring Boot app)
-cd C:\Projects\prime-drug-rest-api
-mvn spring-boot:run
+## Current Migration Notes
 
-# Terminal 2 — start the Python agent
-cd prime-drug-agent
-python run.py
-
-# 1. Health check
-curl http://localhost:8000/health
-
-# 2. List tools
-curl http://localhost:8000/tools/list
-
-# 3. Direct tool call — no AI needed
-curl -X POST http://localhost:8000/tools/call \
--H "Content-Type: application/json" \
--d '{"name": "start_session", "arguments": {"serviceType": "U65"}}'
-
-# 4. Full AI agent — single-turn with all context
-curl -X POST http://localhost:8000/chat \
--H "Content-Type: application/json" \
--d '{
-"question": "Is Adderall covered and what does it cost?",
-"session_context": {
-"serviceType": "U65",
-"drugId": "57844-0105-01",
-"planCode": "EAKTQCCBR",
-"year": "2026",
-"pharmacyNpi": "1596487235"
-}
-}'
-
-# 5. Run tests
-pytest tests/ -v --tb=short
-
+The repository now has a production platform spine around the legacy workflow. The next migration step is to route the live chat endpoint through the new DSPy entity extractor and structured planner directly, then retire duplicated legacy routing logic after parity tests pass.

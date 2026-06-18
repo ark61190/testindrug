@@ -39,6 +39,26 @@ class ContextBuilderSignature(dspy.Signature):
     context_json: str = dspy.OutputField(desc="Compressed context JSON for downstream programs.")
 
 
+class EntityExtractionSignature(dspy.Signature):
+    user_message: str = dspy.InputField(desc="Current user message.")
+    context_json: str = dspy.InputField(desc="Compressed session, memory, and retrieved context JSON.")
+    entities_json: str = dspy.OutputField(
+        desc=(
+            "JSON with drug_names, service_type, year, zipcode, radius, plan_hint, "
+            "pricing_requested, pharmacy_requested, comparison_requested, "
+            "alternatives_requested, restrictions_requested, and prior_authorization_requested."
+        )
+    )
+
+
+class ClarificationPlanningSignature(dspy.Signature):
+    entities_json: str = dspy.InputField(desc="Extracted entities JSON.")
+    requirements_json: str = dspy.InputField(desc="Current U65/O65 required-field policy JSON.")
+    clarification_json: str = dspy.OutputField(
+        desc="JSON list of focused follow-up questions for missing or ambiguous fields."
+    )
+
+
 class DrugFormularySearchSignature(dspy.Signature):
     user_message: str = dspy.InputField(desc="User request containing one or more drug names.")
     context_json: str = dspy.InputField(desc="Compressed context JSON.")
@@ -92,6 +112,14 @@ class ToolSelectionSignature(dspy.Signature):
     tool_plan_json: str = dspy.OutputField(desc="JSON tool calls with arguments, rationale, and confidence.")
 
 
+class ToolExecutionPlanningSignature(dspy.Signature):
+    tool_plan_json: str = dspy.InputField(desc="Proposed MCP tool call plan JSON.")
+    tool_results_json: str = dspy.InputField(desc="Prior MCP results available for dependency resolution JSON.")
+    executable_plan_json: str = dspy.OutputField(
+        desc="JSON executable tool calls with resolved dependencies where possible."
+    )
+
+
 class ResponseGenerationSignature(dspy.Signature):
     user_message: str = dspy.InputField(desc="Current user message.")
     context_json: str = dspy.InputField(desc="Compressed context JSON.")
@@ -106,4 +134,3 @@ class FollowUpQuestionGenerationSignature(dspy.Signature):
     context_json: str = dspy.InputField(desc="Compressed context JSON.")
     final_answer: str = dspy.InputField(desc="Final answer text.")
     follow_ups_json: str = dspy.OutputField(desc="JSON list of safe, relevant follow-up actions.")
-
