@@ -81,15 +81,13 @@ The registry also normalizes common argument aliases before invoking MCP.
 DSPy owns natural-language reasoning and generation. The project includes modules for:
 
 - `IntentParser`: classifies coverage, pricing, restrictions, alternatives, comparison, and general intents.
-- `EntityExtractor`: extracts drug names, service type, year, ZIP, radius, plan hints, and request flags.
-- `ClarificationPlanner`: asks focused follow-ups for missing fields.
 - `ToolPlanner`: selects MCP tools from capability metadata.
 - `ToolExecutionPlanner`: resolves planned tool dependencies.
 - `CoverageReasoner`: reasons over coverage outputs.
 - `ResponseSynthesizer`: generates grounded human-readable and structured responses.
 - `FollowUpProgram`: proposes safe next actions.
 
-Legacy compatibility modules remain in `app/dspy_modules.py` while new modular programs live in `app/dspy_programs/`.
+DSPy programs live in `app/dspy_programs/`; the production chat path does not use legacy deterministic planners.
 
 ## LangChain Usage
 
@@ -125,7 +123,6 @@ app/
   agent/
     orchestrator.py            Central sub-agent turn boundary
     agentic_workflow.py        DSPy plan/execute/respond loop
-    formulary_planner.py       Structured MCP tool planning
   dspy_programs/
     signatures.py              Compact DSPy signatures
     modules.py                 Modular DSPy programs
@@ -140,8 +137,6 @@ app/
     retrieval.py               RAG abstraction
   observability/
     tracing.py                 Trace context
-  orchestration/
-    plan_type_gate.py          U65/O65 policy gate
   routers/
     chat.py                    UI chat endpoint
     structured_chat.py         Structured /chat endpoint
@@ -213,25 +208,23 @@ Open:
 pytest -q
 ```
 
-The evaluation-style planner tests are in `tests/test_formulary_planner.py`.
-
 ## Add A New MCP Tool
 
 1. Expose the backend capability through the MCP server.
 2. Confirm it appears in `/tools/list`.
 3. Add or override the tool name in `.env` if needed.
-4. Update DSPy capability planning examples/evaluations.
-5. Add evaluation scenarios that verify when the tool should and should not be called.
+4. Update MCP capability metadata and DSPy signatures if the new tool introduces new arguments or result shapes.
+5. Add scenario tests that verify when the DSPy planner should and should not call the tool.
 
 No direct UI or API code should invoke tools.
 
 ## Add A New Evaluation Query
 
-1. Add an `EvaluationScenario` in `app/evaluation/scenarios.py`.
-2. Provide the expected structured entities, expected tools, forbidden tools, and clarification fields.
-3. Add assertions in `tests/test_formulary_planner.py` if the case introduces new behavior.
-4. Later, add DSPy examples for optimizer training once a curated dataset is available.
+1. Add or extend a scenario in `tests/test_formulary_chat_scenarios.py`.
+2. Add MCP-shaped mock data in `tests/mock_formulary_mcp.py` when the scenario needs a new drug, plan, pharmacy, or coverage profile.
+3. Assert the expected selected MCP tool calls and session context updates.
+4. Later, add curated DSPy examples for optimizer training once production traces are available.
 
 ## Current Migration Notes
 
-The repository now has a production platform spine around the legacy workflow. The next migration step is to route the live chat endpoint through the new DSPy entity extractor and structured planner directly, then retire duplicated legacy routing logic after parity tests pass.
+The live FastAPI chat endpoints route through `AgentOrchestrator` and `DSPyAgenticWorkflow`. MCP tool usage is selected by DSPy from discovered capability metadata; deterministic Python logic is limited to request/session handling, tool contract validation, error handling, and context merging.

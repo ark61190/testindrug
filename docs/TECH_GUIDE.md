@@ -18,7 +18,7 @@ Key modules:
 - `CoverageReasoner`: interprets coverage tool output.
 - `ResponseSynthesizer`: produces grounded human-readable and structured responses.
 
-DSPy programs live in `app/dspy_programs/`. Legacy compatibility modules live in `app/dspy_modules.py`.
+DSPy programs live in `app/dspy_programs/`. Legacy deterministic compatibility modules have been removed from the production path.
 
 ## LLM
 
@@ -39,7 +39,7 @@ Future Bedrock models should be added through configuration and provider abstrac
 
 ## LangChain
 
-LangChain is used only where useful for tool wrappers, MCP integration, and agent plumbing. It should not contain business logic. DSPy owns reasoning and domain policy layers validate the plan before tools are invoked.
+LangChain is used only where useful for tool wrappers, MCP integration, and agent plumbing. It should not contain business logic. DSPy owns reasoning; deterministic code is limited to transport validation, schema validation, security policy, error handling, and context merging.
 
 ## MCP
 
@@ -200,23 +200,23 @@ Use structured logs and trace events for:
 
 Avoid logging PHI, secrets, tokens, raw credentials, or unnecessary sensitive details.
 
-## Evaluation Harness
+## Scenario Regression Tests
 
-Evaluation scenarios live in `app/evaluation/scenarios.py`.
+Scenario regressions live in `tests/test_formulary_chat_scenarios.py`, with MCP-shaped mock data in `tests/mock_formulary_mcp.py`.
 
-The harness validates:
+The tests validate:
 
 - expected tool call sequence
-- forbidden tool calls
-- missing input clarifications
-- U65/O65 branching
-- multi-drug coverage planning
-- configured O65 NPI behavior
+- multi-turn option resolution
+- same-location follow-up questions
+- U65 pharmacy pricing flows
+- O65 no-pharmacy-pricing flows
+- multi-drug and multi-pharmacy coverage calls
 
 Run:
 
 ```bash
-pytest tests/test_formulary_planner.py -q
+pytest tests/test_formulary_chat_scenarios.py -q
 ```
 
 ## Local Run

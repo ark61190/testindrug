@@ -50,11 +50,10 @@ flowchart TD
 - UI: `chat_ui/index.html`, static JavaScript and CSS.
 - API/session: `app/main.py`, `service.py` compatibility shim, and `app/routers/chat.py`.
 - Orchestration: `app/agent/orchestrator.py` and `app/agent/agentic_workflow.py`.
-- DSPy: `app/dspy_modules.py`, using `dspy.Signature` and `dspy.ChainOfThought`.
+- DSPy: `app/dspy_programs/signatures.py`, `app/dspy_programs/modules.py`, and `app/dspy_programs/optimizers.py`.
 - Bedrock: `app/bedrock_client.py` and `app/dspy_bedrock.py`.
 - MCP tools: `app/mcp_client.py` and `app/tools/registry.py`.
-- Domain gate: `app/orchestration/plan_type_gate.py`.
-- Tests: `tests/test_api.py` and `tests/test_dspy_modules.py`.
+- Tests: `tests/test_api.py`, `tests/test_full_conversation_simulation.py`, and `tests/test_formulary_chat_scenarios.py`.
 
 ## Existing Flow Details
 
@@ -81,21 +80,18 @@ flowchart TD
 
 ### 1. Hardcoded Prompts
 
-- `app/dspy_modules.py` contains long hand-authored instruction blocks inside DSPy signatures.
-- The prompt content includes domain rules, examples, safety rules, routing instructions, formatting instructions, and fallback behavior.
-- The same medical advice boundary appears three times in `ComposeAnswerSignature`.
-- Prompt content is not versioned, externally configurable, evaluated, or compiled with DSPy optimizers.
+- DSPy signatures are now compact and centralized under `app/dspy_programs/signatures.py`.
+- Prompt-like behavior should continue moving into MCP capability metadata, optimizer examples, retrieval context, and structured result contracts instead of Python branching.
 
 ### 2. Hardcoded Tool Routing Logic
 
-- Legacy compatibility signatures in `app/dspy_modules.py` still contain older prompt text and should be retired once parity evaluation is complete.
-- Java MCP tool descriptions still include step-oriented wording; the Python registry now enriches them for the LLM, but the source tool server should also expose capability-first metadata.
+- Java MCP tool descriptions should remain capability-first so the DSPy planner can choose tools dynamically from discovered metadata.
 
 ### 3. Hardcoded Workflows
 
 - The heavyweight Python workflow has been removed.
 - Remaining deterministic logic should stay limited to transport validation, tool-name validation, and security policy enforcement.
-- Future work should evaluate DSPy planning quality against production scenarios before deleting legacy prompt modules.
+- Future work should evaluate DSPy planning quality against production traces and curated optimizer examples.
 
 ### 4. Duplicate Business Logic
 
@@ -347,11 +343,10 @@ prime-drug-agent/
 
 ### Phase 4 - DSPy Reasoning Upgrade
 
-1. Split `app/dspy_modules.py` into signatures, modules, optimizers, and policies.
-2. Replace static tool names with registry-provided tool metadata.
-3. Build a DSPy tool planner that reasons over available capabilities.
-4. Add evaluation examples and compile optimized DSPy programs.
-5. Keep deterministic domain gates as policy validators after LLM planning.
+1. Keep DSPy signatures, modules, and optimizers centralized under `app/dspy_programs/`.
+2. Keep tool planning driven by registry-provided MCP capability metadata.
+3. Add curated scenario examples and compile optimized DSPy programs.
+4. Use deterministic code only for transport validation, schema validation, security policy, and context merging.
 
 ### Phase 5 - Knowledge And Memory
 
