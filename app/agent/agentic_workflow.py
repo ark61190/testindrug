@@ -136,7 +136,7 @@ class DSPyAgenticWorkflow:
             )
             _merge_tool_results_into_context(session_context, round_results)
 
-            if _plan_done(plan_doc) or _requires_user_input(plan_doc, round_results):
+            if _plan_done(plan_doc) or _requires_user_input(plan_doc):
                 break
 
             logger.info(
@@ -178,6 +178,7 @@ class DSPyAgenticWorkflow:
         ui_state = str(metadata.get("ui_state") or _ui_state_from_tool_results(tool_results) or "AGENTIC")
         if response_options:
             session_context["lastResponseOptions"] = response_options
+            _merge_option_history(session_context, response_options)
         else:
             session_context.pop("lastResponseOptions", None)
         if selected_calls:
@@ -329,15 +330,10 @@ def _plan_done(plan_doc: dict[str, Any]) -> bool:
     return bool(plan_doc.get("done") or plan_doc.get("final"))
 
 
-def _requires_user_input(plan_doc: dict[str, Any], results: list[dict[str, Any]]) -> bool:
+def _requires_user_input(plan_doc: dict[str, Any]) -> bool:
     clarification = plan_doc.get("clarification")
     if isinstance(clarification, dict) and clarification.get("needed"):
         return True
-    for envelope in results:
-        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
-        agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
-        if agent.get("selectionRequired") or agent.get("status") == "selection_required":
-            return True
     return False
 
 
@@ -443,6 +439,36 @@ def _response_options_from_tool_results(results: list[dict[str, Any]], *, max_op
     return options
 
 
+def _merge_option_history(ctx: dict[str, Any], options: list[dict[str, Any]], *, max_per_tool: int = 24) -> None:
+    history = ctx.get("optionHistory")
+    if not isinstance(history, dict):
+        history = {}
+
+    for option in options:
+        if not isinstance(option, dict):
+            continue
+        tool = str(option.get("sourceTool") or option.get("tool") or "unknown")
+        if not tool or tool == "unknown":
+            metadata = option.get("metadata") if isinstance(option.get("metadata"), dict) else {}
+            if metadata.get("drugId"):
+                tool = "search_drugs"
+            elif metadata.get("planCode"):
+                tool = "get_plans"
+            elif metadata.get("pharmacyNpi"):
+                tool = "find_pharmacy"
+        bucket = history.get(tool)
+        if not isinstance(bucket, list):
+            bucket = []
+
+        key = f"{option.get('value')}:{option.get('label')}"
+        existing_keys = {f"{item.get('value')}:{item.get('label')}" for item in bucket if isinstance(item, dict)}
+        if key not in existing_keys:
+            bucket.append(option)
+        history[tool] = bucket[-max_per_tool:]
+
+    ctx["optionHistory"] = history
+
+
 def _ui_state_from_tool_results(results: list[dict[str, Any]]) -> str | None:
     for envelope in reversed(results):
         result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
@@ -455,32 +481,67 @@ def _ui_state_from_tool_results(results: list[dict[str, Any]]) -> str | None:
 
 
 def _merge_tool_results_into_context(ctx: dict[str, Any], results: list[dict[str, Any]]) -> None:
+    values_by_key: dict[str, list[Any]] = {}
+
+    def remember(key: str, value: Any) -> None:
+        if value in (None, ""):
+            return
+        normalized_key = "year" if key == "planYear" else key
+        bucket = values_by_key.setdefault(normalized_key, [])
+        if value not in bucket:
+            bucket.append(value)
+
     for envelope in results:
         args = envelope.get("args") if isinstance(envelope.get("args"), dict) else {}
         result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
         agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
-        ctx.update(_dict_or_empty(agent.get("contextUpdates")))
-        ctx.update(_dict_or_empty(result.get("sessionContextUpdates")))
-        for source in (args, result):
+
+        for source in (
+            args,
+            result,
+            _dict_or_empty(agent.get("contextUpdates")),
+            _dict_or_empty(result.get("sessionContextUpdates")),
+        ):
             for key in (
                 "serviceType",
                 "drugId",
                 "drugName",
+                "drugDescription",
                 "planCode",
                 "planDescription",
                 "year",
                 "planYear",
                 "pharmacyNpi",
+                "pharmacyName",
             ):
-                if source.get(key):
-                    ctx["year" if key == "planYear" else key] = source[key]
+                remember(key, source.get(key))
 
         if result.get("genericEquivalent"):
             ctx["genericEquivalent"] = result["genericEquivalent"]
         if result.get("brandEquivalent"):
             ctx["brandEquivalent"] = result["brandEquivalent"]
         if result.get("coverageDisplay"):
-            ctx["lastCoverageDisplay"] = result["coverageDisplay"]
+            remember("lastCoverageDisplay", result.get("coverageDisplay"))
+
+    for key, values in values_by_key.items():
+        if len(values) == 1:
+            ctx[key] = values[0]
+        elif values:
+            ctx[_plural_context_key(key)] = values
+
+
+def _plural_context_key(key: str) -> str:
+    overrides = {
+        "drugId": "comparedDrugIds",
+        "drugName": "comparedDrugNames",
+        "drugDescription": "comparedDrugDescriptions",
+        "planCode": "comparedPlanCodes",
+        "planDescription": "comparedPlanDescriptions",
+        "pharmacyNpi": "comparedPharmacyNpis",
+        "pharmacyName": "comparedPharmacyNames",
+        "lastCoverageDisplay": "comparedCoverageDisplays",
+    }
+    return overrides.get(key, f"compared{key[:1].upper()}{key[1:]}s")
 
 
 def _citations_from_retrieval(retrieved_context: list[dict[str, Any]]) -> list[dict[str, Any]]:

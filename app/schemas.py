@@ -61,6 +61,7 @@ class SessionContext(BaseModel):
     pharmacyNpi: str | None = None
     lastResponseOptions: list[dict[str, Any]] = Field(default_factory=list)
     lastToolNames: list[str] = Field(default_factory=list)
+    optionHistory: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     extra: dict[str, Any] = Field(default_factory=dict)
 
 

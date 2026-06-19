@@ -266,6 +266,28 @@ class TestChatEndpoint:
         assert session["lastResponseOptions"][1]["metadata"]["pharmacyNpi"] == "1629409495"
         assert session["lastToolNames"] == ["find_pharmacy"]
 
+    def test_agent_option_history_groups_options_by_source_tool(self):
+        from app.agent.agentic_workflow import _merge_option_history
+
+        ctx = {}
+        _merge_option_history(
+            ctx,
+            [
+                {"label": "Adderall Oral Tablet 10 MG", "value": "57844-0110-01", "sourceTool": "search_drugs"},
+                {"label": "COSTCO PHARMACY", "value": "1043320740", "sourceTool": "find_pharmacy"},
+            ],
+        )
+        _merge_option_history(
+            ctx,
+            [
+                {"label": "Blue Value Gold", "value": "EAKS0CCBR", "sourceTool": "get_plans"},
+            ],
+        )
+
+        assert ctx["optionHistory"]["search_drugs"][0]["value"] == "57844-0110-01"
+        assert ctx["optionHistory"]["find_pharmacy"][0]["value"] == "1043320740"
+        assert ctx["optionHistory"]["get_plans"][0]["value"] == "EAKS0CCBR"
+
     def test_chat_returns_structured_response(self, client):
         with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
             mock_wf = MagicMock()
