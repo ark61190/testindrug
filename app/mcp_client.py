@@ -321,7 +321,17 @@ class MCPClient:
 
         if envelope.get("isError"):
             content = envelope.get("content") or [{}]
-            error_text = content[0].get("text", "Unknown MCP error")
+            raw_error = content[0].get("text", "Unknown MCP error")
+            if isinstance(raw_error, dict):
+                error_text = raw_error.get("message") or json.dumps(raw_error)
+            else:
+                error_text = str(raw_error)
+                try:
+                    parsed_error = json.loads(error_text)
+                    if isinstance(parsed_error, dict) and parsed_error.get("message"):
+                        error_text = str(parsed_error["message"])
+                except json.JSONDecodeError:
+                    pass
             logger.error(
                 "[mcp_client] tool error tool=%s  cid=%s  error=%s",
                 tool_name, cid, error_text,
@@ -341,12 +351,15 @@ class MCPClient:
                 f"Empty text field in MCP response for tool '{tool_name}'  cid={cid}"
             )
 
-        try:
-            result: dict[str, Any] = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
-            raise MCPParseError(
-                f"Could not parse JSON from tool '{tool_name}' response  cid={cid}: {exc}"
-            ) from exc
+        if isinstance(raw_text, dict):
+            result = raw_text
+        else:
+            try:
+                result: dict[str, Any] = json.loads(raw_text)
+            except json.JSONDecodeError as exc:
+                raise MCPParseError(
+                    f"Could not parse JSON from tool '{tool_name}' response  cid={cid}: {exc}"
+                ) from exc
 
         logger.debug(
             "[mcp_client] parsed result tool=%s  keys=%s  cid=%s",

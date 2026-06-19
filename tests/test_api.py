@@ -121,6 +121,85 @@ class TestToolsCallEndpoint:
         finally:
             registry._tool_defs = old_defs
 
+    def test_mcp_unwrap_accepts_object_text_payload(self):
+        from app.mcp_client import MCPClient
+
+        class DummyResponse:
+            def json(self):
+                return {
+                    "isError": False,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": {"found": True, "agent": {"status": "resolved"}},
+                        }
+                    ],
+                }
+
+        result = MCPClient._unwrap_response("search_drugs", DummyResponse(), "cid-1")
+
+        assert result["found"] is True
+        assert result["agent"]["status"] == "resolved"
+
+    def test_find_pharmacy_aliases_and_radius_coercion(self):
+        from app.tools.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        old_defs = registry._tool_defs
+        try:
+            registry._tool_defs = [
+                {
+                    "name": "find_pharmacy",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["zipCode", "radius"],
+                        "properties": {
+                            "zipCode": {"type": "string", "pattern": "^\\d{5}$"},
+                            "radius": {"type": "integer", "minimum": 1, "maximum": 100},
+                        },
+                    },
+                }
+            ]
+
+            prepared = registry.prepare_arguments(
+                "find_pharmacy",
+                {"zipcode": "35244", "radius": "10"},
+            )
+
+            assert prepared == {"zipCode": "35244", "radius": 10}
+        finally:
+            registry._tool_defs = old_defs
+
+    def test_find_pharmacy_rejects_npi_like_radius(self):
+        from app.tools.registry import ToolRegistry
+
+        registry = ToolRegistry()
+        old_defs = registry._tool_defs
+        try:
+            registry._tool_defs = [
+                {
+                    "name": "find_pharmacy",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["zipCode", "radius"],
+                        "properties": {
+                            "zipCode": {"type": "string", "pattern": "^\\d{5}$"},
+                            "radius": {"type": "integer", "minimum": 1, "maximum": 100},
+                        },
+                    },
+                }
+            ]
+
+            with pytest.raises(ValueError, match="<= 100"):
+                registry.prepare_arguments(
+                    "find_pharmacy",
+                    {"zipCode": "35244", "radius": "1013957448"},
+                )
+        finally:
+            registry._tool_defs = old_defs
+
 
 # ---------------------------------------------------------------------------
 # Chat endpoint
@@ -157,6 +236,36 @@ MOCK_WORKFLOW_RESULT = {
 
 
 class TestChatEndpoint:
+    def test_chat_session_persists_last_response_options(self):
+        from app.routers.chat import _persist_state
+
+        session = {"serviceType": "U65"}
+        final_state = {
+            "session_context": {"drugId": "57844-0110-01"},
+            "response_options": [
+                {
+                    "label": "COSTCO PHARMACY - 3650 Galleria Cir",
+                    "value": "1043320740",
+                    "sourceTool": "find_pharmacy",
+                    "metadata": {"pharmacyNpi": "1043320740", "name": "COSTCO PHARMACY"},
+                },
+                {
+                    "label": "WALGREENS - 1801 Montgomery Hwy",
+                    "value": "1629409495",
+                    "sourceTool": "find_pharmacy",
+                    "metadata": {"pharmacyNpi": "1629409495", "name": "WALGREENS"},
+                },
+            ],
+            "selected_tool_calls": [{"tool": "find_pharmacy", "args": {"zipCode": "35244", "radius": 10}}],
+            "ui_state": "SELECTION_REQUIRED",
+        }
+
+        _persist_state(session, final_state)
+
+        assert session["lastResponseOptions"][0]["metadata"]["pharmacyNpi"] == "1043320740"
+        assert session["lastResponseOptions"][1]["metadata"]["pharmacyNpi"] == "1629409495"
+        assert session["lastToolNames"] == ["find_pharmacy"]
+
     def test_chat_returns_structured_response(self, client):
         with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
             mock_wf = MagicMock()

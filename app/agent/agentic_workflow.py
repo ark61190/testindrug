@@ -106,7 +106,7 @@ class DSPyAgenticWorkflow:
 
             execution_prediction = self.execution_planner.forward(
                 tool_plan_json=tool_plan_json,
-                tool_results_json=_json_dumps(tool_results),
+                tool_results_json=_json_dumps(_compact_tool_results(tool_results)),
             )
             executable_plan_json = str(
                 getattr(execution_prediction, "executable_plan_json", "") or tool_plan_json
@@ -136,7 +136,7 @@ class DSPyAgenticWorkflow:
             )
             _merge_tool_results_into_context(session_context, round_results)
 
-            if _plan_done(plan_doc):
+            if _plan_done(plan_doc) or _requires_user_input(plan_doc, round_results):
                 break
 
             logger.info(
@@ -156,7 +156,7 @@ class DSPyAgenticWorkflow:
         response_prediction = self.response_synthesizer.forward(
             user_message=message,
             context_json=context_json,
-            tool_results_json=_json_dumps(tool_results),
+            tool_results_json=_json_dumps(_compact_tool_results(tool_results)),
             citations_json=_json_dumps(_citations_from_retrieval(retrieved_context)),
         )
         answer = str(getattr(response_prediction, "answer", "") or "").strip()
@@ -172,6 +172,19 @@ class DSPyAgenticWorkflow:
         if not answer:
             answer = _fallback_answer(plan_history, tool_results)
 
+        response_options = _list_of_dicts(metadata.get("response_options"))
+        if not response_options:
+            response_options = _response_options_from_tool_results(tool_results)
+        ui_state = str(metadata.get("ui_state") or _ui_state_from_tool_results(tool_results) or "AGENTIC")
+        if response_options:
+            session_context["lastResponseOptions"] = response_options
+        else:
+            session_context.pop("lastResponseOptions", None)
+        if selected_calls:
+            session_context["lastToolNames"] = [
+                call.get("tool") for call in selected_calls if call.get("tool")
+            ][-8:]
+
         return {
             "question": message,
             "session_context": session_context,
@@ -182,9 +195,9 @@ class DSPyAgenticWorkflow:
             "tool_errors": tool_errors,
             "answer": answer,
             "suggested_next_steps": suggested_next_steps_text,
-            "response_options": _list_of_dicts(metadata.get("response_options")),
-            "ui_state": str(metadata.get("ui_state") or "AGENTIC"),
-            "conversation_step": str(metadata.get("ui_state") or "AGENTIC"),
+            "response_options": response_options,
+            "ui_state": ui_state,
+            "conversation_step": ui_state,
             "steps_executed": [
                 "dspy_intent",
                 "dspy_context",
@@ -214,8 +227,11 @@ class DSPyAgenticWorkflow:
                 retrieved_context=_json_dumps(retrieved_context),
             )
             context_json = str(getattr(built, "context_json", "") or "")
-            if _parse_json_object(context_json):
-                return context_json
+            parsed_context = _parse_json_object(context_json)
+            if parsed_context:
+                parsed_context["tool_results"] = _compact_tool_results(tool_results)
+                parsed_context["agent_contract_version"] = "formulary-agent-result-v2"
+                return _json_dumps(parsed_context)
         except Exception as exc:
             logger.debug("DSPy context builder fallback: %s", exc)
 
@@ -225,13 +241,15 @@ class DSPyAgenticWorkflow:
                 "session_context": session_context,
                 "memory": memory,
                 "retrieved_context": retrieved_context,
-                "tool_results": tool_results,
+                "tool_results": _compact_tool_results(tool_results),
+                "agent_contract_version": "formulary-agent-result-v2",
             }
         )
 
     def _capabilities_json(self) -> str:
         return _json_dumps(
             {
+                "agent_contract_version": "formulary-agent-result-v2",
                 "tools": self.registry.list_definitions(),
                 "capabilities": [asdict(capability) for capability in self.registry.capabilities()],
             }
@@ -304,11 +322,23 @@ def _parse_json(text: str) -> Any:
 
 
 def _call_key(call: dict[str, Any]) -> str:
-    return f"{call.get('tool')}:{_json_dumps(call.get('args', {}))}"
+    return f"{call.get('tool')}:{json.dumps(call.get('args', {}), default=str, ensure_ascii=False, sort_keys=True)}"
 
 
 def _plan_done(plan_doc: dict[str, Any]) -> bool:
     return bool(plan_doc.get("done") or plan_doc.get("final"))
+
+
+def _requires_user_input(plan_doc: dict[str, Any], results: list[dict[str, Any]]) -> bool:
+    clarification = plan_doc.get("clarification")
+    if isinstance(clarification, dict) and clarification.get("needed"):
+        return True
+    for envelope in results:
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+        if agent.get("selectionRequired") or agent.get("status") == "selection_required":
+            return True
+    return False
 
 
 def _dict_or_empty(value: Any) -> dict[str, Any]:
@@ -319,10 +349,118 @@ def _list_of_dicts(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+def _compact_tool_results(results: list[dict[str, Any]], *, max_items: int = 12) -> list[dict[str, Any]]:
+    compacted: list[dict[str, Any]] = []
+    for envelope in results:
+        if not isinstance(envelope, dict):
+            continue
+        item: dict[str, Any] = {
+            "tool": envelope.get("tool"),
+            "args": envelope.get("args"),
+            "success": envelope.get("success"),
+        }
+        if envelope.get("error"):
+            item["error"] = envelope.get("error")
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        item["result"] = _compact_result_payload(result, max_items=max_items)
+        compacted.append(item)
+    return compacted
+
+
+def _compact_result_payload(result: dict[str, Any], *, max_items: int) -> dict[str, Any]:
+    keep_keys = {
+        "found",
+        "query",
+        "message",
+        "serviceType",
+        "planType",
+        "pricingNote",
+        "drugId",
+        "drugName",
+        "drugDescription",
+        "planCode",
+        "planDescription",
+        "year",
+        "planYear",
+        "pharmacyNpi",
+        "pharmacyName",
+        "zipCode",
+        "radius",
+        "totalFound",
+        "totalPlans",
+        "covered",
+        "coverageDisplay",
+        "tierCode",
+        "tierDescription",
+        "coverageSummary",
+        "genericEquivalent",
+        "brandEquivalent",
+        "agent",
+    }
+    compact = {key: result[key] for key in keep_keys if key in result}
+    for key in ("responseOptions", "drugs", "plans", "pharmacies"):
+        value = result.get(key)
+        if isinstance(value, list):
+            compact[key] = value[:max_items]
+            if len(value) > max_items:
+                compact[f"{key}Truncated"] = True
+                compact[f"{key}Total"] = len(value)
+
+    agent = compact.get("agent")
+    if isinstance(agent, dict) and isinstance(agent.get("responseOptions"), list):
+        agent = dict(agent)
+        options = agent["responseOptions"]
+        agent["responseOptions"] = options[:max_items]
+        if len(options) > max_items:
+            agent["responseOptionsTruncated"] = True
+            agent["responseOptionsTotal"] = len(options)
+        compact["agent"] = agent
+    return compact
+
+
+def _response_options_from_tool_results(results: list[dict[str, Any]], *, max_options: int = 24) -> list[dict[str, Any]]:
+    options: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for envelope in results:
+        tool = envelope.get("tool")
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+        for source in (agent.get("responseOptions"), result.get("responseOptions")):
+            if not isinstance(source, list):
+                continue
+            for option in source:
+                if not isinstance(option, dict):
+                    continue
+                key = f"{tool}:{option.get('value')}:{option.get('label')}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                decorated = dict(option)
+                decorated.setdefault("sourceTool", tool)
+                options.append(decorated)
+                if len(options) >= max_options:
+                    return options
+    return options
+
+
+def _ui_state_from_tool_results(results: list[dict[str, Any]]) -> str | None:
+    for envelope in reversed(results):
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+        if agent.get("selectionRequired") or agent.get("status") == "selection_required":
+            return "SELECTION_REQUIRED"
+        if agent.get("status") == "final_answer_ready":
+            return "COVERAGE_RESULT"
+    return None
+
+
 def _merge_tool_results_into_context(ctx: dict[str, Any], results: list[dict[str, Any]]) -> None:
     for envelope in results:
         args = envelope.get("args") if isinstance(envelope.get("args"), dict) else {}
         result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+        ctx.update(_dict_or_empty(agent.get("contextUpdates")))
+        ctx.update(_dict_or_empty(result.get("sessionContextUpdates")))
         for source in (args, result):
             for key in (
                 "serviceType",

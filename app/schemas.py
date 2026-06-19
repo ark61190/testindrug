@@ -59,6 +59,8 @@ class SessionContext(BaseModel):
     planDescription: str | None = None
     year: str | None = None
     pharmacyNpi: str | None = None
+    lastResponseOptions: list[dict[str, Any]] = Field(default_factory=list)
+    lastToolNames: list[str] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
 
 

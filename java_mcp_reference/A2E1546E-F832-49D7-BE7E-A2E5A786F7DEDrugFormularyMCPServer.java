@@ -23,23 +23,12 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * MCP Server — Drug Formulary Chatbot
+ * MCP Server — Drug Formulary capabilities.
  *
- * Conversation flow enforced via tool descriptions:
- *
- *  ALL USERS:
- *  STEP 1 → start_session         Ask U65 or O65
- *
- *  U65 (Individual) flow:
- *  STEP 2 → find_pharmacy         Search by ZIP + radius → get pharmacyNpi
- *  STEP 3 → search_drugs          Search drug by name
- *  STEP 4 → get_plans             Show U65 plans
- *  STEP 5 → check_drug_coverage   Coverage + pricing (uses pharmacyNpi)
- *
- *  O65 (Medicare) flow:
- *  STEP 2 → search_drugs          Search drug by name
- *  STEP 3 → get_plans             Show O65 plans
- *  STEP 4 → check_drug_coverage   Coverage only (no pricing for Medicare)
+ * The tools expose compact, structured agent metadata in addition to the raw
+ * domain data. The Python/DSPy sub-agent owns orchestration and uses that
+ * metadata to decide whether to ask the user, call another capability, or
+ * generate a final answer.
  */
 @RestController
 @RequestMapping("/mcp")
@@ -48,6 +37,8 @@ public class DrugFormularyMCPServer {
 
     private static final String SERVICE_TYPE_U65 = "U65";
     private static final String SERVICE_TYPE_O65 = "O65";
+    private static final String AGENT_CONTRACT_VERSION = "formulary-agent-result-v2";
+    private static final int MAX_AGENT_OPTIONS = 12;
 
     @Value("${druglookup.o65-default-pharmacy-npi:0000000000}")
     private String o65DefaultPharmacyNpi = "0000000000";
@@ -92,6 +83,7 @@ public class DrugFormularyMCPServer {
                         Map.of(
                             "type", "object",
                             "required", List.of("serviceType"),
+                            "additionalProperties", false,
                             "properties", Map.of(
                                 "serviceType", Map.of(
                                     "type", "string",
@@ -108,6 +100,7 @@ public class DrugFormularyMCPServer {
                         Map.of(
                             "type", "object",
                             "required", List.of("zipCode", "radius"),
+                            "additionalProperties", false,
                             "properties", Map.of(
                                 "zipCode", Map.of(
                                     "type", "string",
@@ -117,7 +110,7 @@ public class DrugFormularyMCPServer {
                                     "type", "integer",
                                     "minimum", 1,
                                     "maximum", 100,
-                                    "description", "Search radius in miles, e.g. 5")
+                                    "description", "Search radius in miles from 1 to 100, e.g. 5. Do not put pharmacyNpi here.")
                             )
                         )),
 
@@ -130,9 +123,11 @@ public class DrugFormularyMCPServer {
                         Map.of(
                             "type", "object",
                             "required", List.of("name", "serviceType"),
+                            "additionalProperties", false,
                             "properties", Map.of(
                                 "name", Map.of(
                                     "type", "string",
+                                    "minLength", 2,
                                     "description", "Drug name or first 3+ letters, e.g. 'add' for Adderall"),
                                 "serviceType", Map.of(
                                     "type", "string",
@@ -149,9 +144,11 @@ public class DrugFormularyMCPServer {
                         Map.of(
                             "type", "object",
                             "required", List.of("year", "serviceType"),
+                            "additionalProperties", false,
                             "properties", Map.of(
                                 "year", Map.of(
                                     "type", "string",
+                                    "pattern", "^20\\d{2}$",
                                     "description", "Plan year, e.g. '2026'"),
                                 "serviceType", Map.of(
                                     "type", "string",
@@ -168,6 +165,7 @@ public class DrugFormularyMCPServer {
                         Map.of(
                             "type", "object",
                             "required", List.of("drugId", "planCode", "year", "serviceType"),
+                            "additionalProperties", false,
                             "properties", Map.of(
                                 "drugId", Map.of(
                                     "type", "string",
@@ -177,6 +175,7 @@ public class DrugFormularyMCPServer {
                                     "description", "Prime formulary plan code from get_plans, e.g. 'EAKTQCCBR'"),
                                 "year", Map.of(
                                     "type", "string",
+                                    "pattern", "^20\\d{2}$",
                                     "description", "Plan year, e.g. '2026'"),
                                 "serviceType", Map.of(
                                     "type", "string",
@@ -184,6 +183,7 @@ public class DrugFormularyMCPServer {
                                     "description", "Must match the serviceType chosen in start_session."),
                                 "pharmacyNpi", Map.of(
                                     "type", "string",
+                                    "pattern", "^\\d{10}$",
                                     "description", "U65 only — pharmacy NPI from find_pharmacy. " +
                                                    "Do not pass this for O65/Medicare.")
                             ),
@@ -250,31 +250,54 @@ public class DrugFormularyMCPServer {
 
         log.debug("start_session: serviceType={}", serviceType);
 
+        Map<String, Object> contextUpdates = new LinkedHashMap<>();
+        contextUpdates.put("serviceType", isO65 ? SERVICE_TYPE_O65 : SERVICE_TYPE_U65);
+
+        List<Map<String, Object>> nextActions = isO65
+                ? List.of(
+                    nextToolAction("search_drugs", "Resolve the requested drug name to drugId.", List.of("name", "serviceType")),
+                    nextToolAction("get_plans", "Resolve the member's Medicare plan to planCode.", List.of("year", "serviceType"))
+                )
+                : List.of(
+                    nextToolAction("find_pharmacy", "Resolve selected pharmacy to pharmacyNpi for U65 pricing.", List.of("zipCode", "radius")),
+                    nextToolAction("search_drugs", "Resolve the requested drug name to drugId.", List.of("name", "serviceType")),
+                    nextToolAction("get_plans", "Resolve the member's individual plan to planCode.", List.of("year", "serviceType"))
+                );
+
         if (isO65) {
-            return Map.of(
-                "serviceType",   "O65",
-                "planType",      "Medicare / Over-65",
-                "pricingNote",   "Pricing is not available for Medicare plans.",
-                "nextStep",      "STEP 2: Call search_drugs with serviceType=O65 to find the member's drug.",
-                "flow", List.of(
-                    "STEP 2 → search_drugs (serviceType=O65)",
-                    "STEP 3 → get_plans (serviceType=O65, ask member for plan year)",
-                    "STEP 4 → check_drug_coverage (drugId, planCode, year, serviceType=O65)"
-                )
-            );
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("serviceType", SERVICE_TYPE_O65);
+            response.put("planType", "Medicare / Over-65");
+            response.put("pricingNote", "Pricing is not available for Medicare plans.");
+            response.put("nextStep", "Resolve drugId and planCode, then check coverage.");
+            response.put("flow", List.of("search_drugs", "get_plans", "check_drug_coverage"));
+            response.put("agent", agentEnvelope(
+                    "start_session",
+                    "context_ready",
+                    "Medicare / Over-65 formulary context is ready.",
+                    false,
+                    contextUpdates,
+                    Collections.emptyList(),
+                    nextActions
+            ));
+            return response;
         } else {
-            return Map.of(
-                "serviceType",   "U65",
-                "planType",      "Individual / Under-65",
-                "pricingNote",   "Pricing is available for U65 plans. A pharmacy NPI is required.",
-                "nextStep",      "STEP 2: Call find_pharmacy. Ask the member for their ZIP code and preferred search radius in miles.",
-                "flow", List.of(
-                    "STEP 2 → find_pharmacy (ask member for zipCode and radius)",
-                    "STEP 3 → search_drugs (serviceType=U65)",
-                    "STEP 4 → get_plans (serviceType=U65, ask member for plan year)",
-                    "STEP 5 → check_drug_coverage (drugId, planCode, year, serviceType=U65, pharmacyNpi from find_pharmacy)"
-                )
-            );
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("serviceType", SERVICE_TYPE_U65);
+            response.put("planType", "Individual / Under-65");
+            response.put("pricingNote", "Pricing is available for U65 plans. A selected pharmacy NPI is required.");
+            response.put("nextStep", "Resolve pharmacyNpi, drugId, and planCode, then check coverage.");
+            response.put("flow", List.of("find_pharmacy", "search_drugs", "get_plans", "check_drug_coverage"));
+            response.put("agent", agentEnvelope(
+                    "start_session",
+                    "context_ready",
+                    "Individual / Under-65 formulary context is ready.",
+                    false,
+                    contextUpdates,
+                    Collections.emptyList(),
+                    nextActions
+            ));
+            return response;
         }
     }
 
@@ -292,11 +315,22 @@ public class DrugFormularyMCPServer {
         DrugGroupsDTO dto = drugGroupsRepo.search(name, serviceType);
 
         if (dto == null || dto.getDrugGroup() == null || dto.getDrugGroup().isEmpty()) {
-            return Map.of(
-                "found",   false,
-                "message", "No drugs found matching '" + name + "'. Try a different spelling.",
-                "drugs",   Collections.emptyList()
-            );
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("found", false);
+            response.put("query", name);
+            response.put("serviceType", serviceType);
+            response.put("message", "No drugs found matching '" + name + "'. Try a different spelling.");
+            response.put("drugs", Collections.emptyList());
+            response.put("agent", agentEnvelope(
+                    "search_drugs",
+                    "not_found",
+                    "No matching drugs were found for '" + name + "'.",
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction("Ask for the drug spelling, dosage, or an alternate medication name."))
+            ));
+            return response;
         }
 
         List<Map<String, Object>> drugs = dto.getDrugGroup().stream()
@@ -312,13 +346,47 @@ public class DrugFormularyMCPServer {
             }))
             .collect(Collectors.toList());
 
-        return Map.of(
-            "found",       true,
-            "serviceType", serviceType,
-            "totalFound",  drugs.size(),
-            "drugs",       drugs,
-            "nextStep",    "Ask the member to choose their drug, then call get_plans with serviceType=" + serviceType + "."
-        );
+        boolean selectionRequired = drugs.size() != 1;
+        Map<String, Object> contextUpdates = new LinkedHashMap<>();
+        contextUpdates.put("serviceType", serviceType);
+        if (!selectionRequired) {
+            Map<String, Object> onlyDrug = drugs.get(0);
+            contextUpdates.put("drugId", onlyDrug.get("drugId"));
+            contextUpdates.put("drugName", onlyDrug.get("drugName"));
+            contextUpdates.put("drugDescription", onlyDrug.get("drugDescription"));
+        }
+
+        List<Map<String, Object>> options = drugs.stream()
+                .limit(MAX_AGENT_OPTIONS)
+                .map(d -> option(
+                        String.valueOf(d.get("drugDescription")),
+                        String.valueOf(d.get("drugId")),
+                        d
+                ))
+                .collect(Collectors.toList());
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("found", true);
+        response.put("query", name);
+        response.put("serviceType", serviceType);
+        response.put("totalFound", drugs.size());
+        response.put("drugs", drugs);
+        response.put("responseOptions", options);
+        response.put("nextStep", selectionRequired ? "Ask the member to choose a drug option." : "Drug resolved; continue with plan selection or coverage.");
+        response.put("agent", agentEnvelope(
+                "search_drugs",
+                selectionRequired ? "selection_required" : "resolved",
+                selectionRequired
+                        ? "Multiple drug matches found. Ask the member to choose the exact drug, strength, and form."
+                        : "Drug resolved to a single drugId.",
+                selectionRequired,
+                contextUpdates,
+                options,
+                selectionRequired
+                        ? List.of(askUserAction("Ask which drug option matches the member's medication."))
+                        : List.of(nextToolAction("get_plans", "Resolve the member's plan to planCode.", List.of("year", "serviceType")))
+        ));
+        return response;
     }
 
     // ======================================================================
@@ -339,11 +407,22 @@ public class DrugFormularyMCPServer {
         );
 
         if (plans == null || plans.isEmpty()) {
-            return Map.of(
-                "found",   false,
-                "message", "No plans found for year=" + year + " serviceType=" + serviceType,
-                "plans",   Collections.emptyList()
-            );
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("found", false);
+            response.put("year", year);
+            response.put("serviceType", serviceType);
+            response.put("message", "No plans found for year=" + year + " serviceType=" + serviceType);
+            response.put("plans", Collections.emptyList());
+            response.put("agent", agentEnvelope(
+                    "get_plans",
+                    "not_found",
+                    "No plans were found for the selected year and service type.",
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction("Ask for a different plan year or plan type."))
+            ));
+            return response;
         }
 
         List<Map<String, Object>> planList = plans.stream()
@@ -362,17 +441,50 @@ public class DrugFormularyMCPServer {
 
         boolean isO65 = SERVICE_TYPE_O65.equalsIgnoreCase(serviceType);
         String nextStep = isO65
-                ? "Ask the member to choose their plan, then call check_drug_coverage with drugId, planCode, year, serviceType=O65."
-                : "Ask the member to choose their plan, then call check_drug_coverage with drugId, planCode, year, serviceType=U65, and the pharmacyNpi from find_pharmacy.";
+                ? "Ask the member to choose their plan, then check coverage with drugId, planCode, year, and serviceType=O65."
+                : "Ask the member to choose their plan, then check coverage with drugId, planCode, year, serviceType=U65, and pharmacyNpi.";
 
-        return Map.of(
-            "found",       true,
-            "year",        year,
-            "serviceType", serviceType,
-            "totalPlans",  planList.size(),
-            "plans",       planList,
-            "nextStep",    nextStep
-        );
+        boolean selectionRequired = planList.size() != 1;
+        Map<String, Object> contextUpdates = new LinkedHashMap<>();
+        contextUpdates.put("year", year);
+        contextUpdates.put("serviceType", serviceType);
+        if (!selectionRequired) {
+            Map<String, Object> onlyPlan = planList.get(0);
+            contextUpdates.put("planCode", onlyPlan.get("planCode"));
+            contextUpdates.put("planDescription", onlyPlan.get("planDescription"));
+        }
+
+        List<Map<String, Object>> options = planList.stream()
+                .limit(MAX_AGENT_OPTIONS)
+                .map(p -> option(
+                        String.valueOf(p.get("planDescription")) + " (" + p.get("planCode") + ")",
+                        String.valueOf(p.get("planCode")),
+                        p
+                ))
+                .collect(Collectors.toList());
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("found", true);
+        response.put("year", year);
+        response.put("serviceType", serviceType);
+        response.put("totalPlans", planList.size());
+        response.put("plans", planList);
+        response.put("responseOptions", options);
+        response.put("nextStep", selectionRequired ? "Ask the member to choose a plan option." : nextStep);
+        response.put("agent", agentEnvelope(
+                "get_plans",
+                selectionRequired ? "selection_required" : "resolved",
+                selectionRequired
+                        ? "Multiple plans found. Ask the member to choose the exact plan."
+                        : "Plan resolved to a single planCode.",
+                selectionRequired,
+                contextUpdates,
+                options,
+                selectionRequired
+                        ? List.of(askUserAction("Ask which plan option matches the member's plan."))
+                        : List.of(nextToolAction("check_drug_coverage", "Check coverage after drugId and planCode are known.", List.of("drugId", "planCode", "year", "serviceType")))
+        ));
+        return response;
     }
 
     // ======================================================================
@@ -417,13 +529,28 @@ public class DrugFormularyMCPServer {
         if (coveragesDTO == null
                 || coveragesDTO.getPlans() == null
                 || coveragesDTO.getPlans().isEmpty()) {
-            return Map.of(
-                "found",           false,
-                "drugId",          drugId,
-                "planCode",        planCode,
-                "coverageDisplay", CoverageDisplayResolver.LABEL_NOT_COVERED,
-                "message",         "No formulary data found for this drug and plan combination."
-            );
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("found", false);
+            response.put("drugId", drugId);
+            response.put("planCode", planCode);
+            response.put("planYear", year);
+            response.put("serviceType", serviceType);
+            response.put("coverageDisplay", CoverageDisplayResolver.LABEL_NOT_COVERED);
+            response.put("message", "No formulary data found for this drug and plan combination.");
+            response.put("coverageSummary", coverageSummary(response));
+            response.put("agent", agentEnvelope(
+                    "check_drug_coverage",
+                    "not_found",
+                    "No formulary data was found for this drug and plan combination.",
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(
+                            nextToolAction("search_drugs", "Try a different drug selection.", List.of("name", "serviceType")),
+                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "serviceType"))
+                    )
+            ));
+            return response;
         }
 
         // ── Pricing enrichment (U65 only) ────────────────────────────────
@@ -438,7 +565,7 @@ public class DrugFormularyMCPServer {
 
         PlanDTO plan = enriched.getPlans().get(0);
 
-        return buildCoverageResponse(plan, drugId, planCode, year, isO65);
+        return buildCoverageResponse(plan, drugId, planCode, year, serviceType, pharmacyNpi);
     }
 
     // ======================================================================
@@ -448,19 +575,31 @@ public class DrugFormularyMCPServer {
 
     private Object toolFindPharmacy(Map<String, Object> args) throws Exception {
         String zipCode = require(args, "zipCode");
-        String radius  = require(args, "radius");
+        int radiusMiles = requireInt(args, "radius", 1, 100);
+        String radius = String.valueOf(radiusMiles);
 
         log.debug("find_pharmacy: zipCode={} radius={}", zipCode, radius);
 
         List<PharmacyDTO> pharmacies = pharmacyService.get(zipCode, radius);
 
         if (pharmacies == null || pharmacies.isEmpty()) {
-            return Map.of(
-                "found",      false,
-                "message",    "No pharmacies found near ZIP code " + zipCode
-                              + " within " + radius + " miles. Try a larger radius.",
-                "pharmacies", Collections.emptyList()
-            );
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("found", false);
+            response.put("zipCode", zipCode);
+            response.put("radius", radiusMiles);
+            response.put("message", "No pharmacies found near ZIP code " + zipCode
+                              + " within " + radius + " miles. Try a larger radius.");
+            response.put("pharmacies", Collections.emptyList());
+            response.put("agent", agentEnvelope(
+                    "find_pharmacy",
+                    "not_found",
+                    "No pharmacies were found for the selected ZIP code and radius.",
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction("Ask for a larger radius or a different ZIP code."))
+            ));
+            return response;
         }
 
         List<Map<String, Object>> pharmacyList = pharmacies.stream()
@@ -477,17 +616,47 @@ public class DrugFormularyMCPServer {
             })
             .collect(Collectors.toList());
 
-        return Map.of(
-            "found",       true,
-            "zipCode",     zipCode,
-            "radius",      radius,
-            "totalFound",  pharmacyList.size(),
-            "pharmacies",  pharmacyList,
-            "nextStep",    "Show this pharmacy list to the member. " +
-                           "Ask them to choose their preferred pharmacy. " +
-                           "Save the pharmacyNpi of the chosen pharmacy — " +
-                           "it is REQUIRED when calling check_drug_coverage for U65 pricing."
-        );
+        boolean selectionRequired = pharmacyList.size() != 1;
+        Map<String, Object> contextUpdates = new LinkedHashMap<>();
+        contextUpdates.put("zipCode", zipCode);
+        contextUpdates.put("radius", radiusMiles);
+        if (!selectionRequired) {
+            Map<String, Object> onlyPharmacy = pharmacyList.get(0);
+            contextUpdates.put("pharmacyNpi", onlyPharmacy.get("pharmacyNpi"));
+            contextUpdates.put("pharmacyName", onlyPharmacy.get("name"));
+        }
+
+        List<Map<String, Object>> options = pharmacyList.stream()
+                .limit(MAX_AGENT_OPTIONS)
+                .map(p -> option(
+                        String.valueOf(p.get("name")) + " - " + p.get("address") + ", " + p.get("city") + ", " + p.get("state"),
+                        String.valueOf(p.get("pharmacyNpi")),
+                        p
+                ))
+                .collect(Collectors.toList());
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("found", true);
+        response.put("zipCode", zipCode);
+        response.put("radius", radiusMiles);
+        response.put("totalFound", pharmacyList.size());
+        response.put("pharmacies", pharmacyList);
+        response.put("responseOptions", options);
+        response.put("nextStep", selectionRequired ? "Ask the member to choose a pharmacy option." : "Pharmacy resolved; continue with coverage.");
+        response.put("agent", agentEnvelope(
+                "find_pharmacy",
+                selectionRequired ? "selection_required" : "resolved",
+                selectionRequired
+                        ? "Multiple pharmacies found. Ask the member to choose one pharmacy."
+                        : "Pharmacy resolved to a single pharmacyNpi.",
+                selectionRequired,
+                contextUpdates,
+                options,
+                selectionRequired
+                        ? List.of(askUserAction("Ask which pharmacy the member wants to use for pricing."))
+                        : List.of(nextToolAction("check_drug_coverage", "Use selected pharmacyNpi for U65 coverage pricing.", List.of("drugId", "planCode", "year", "serviceType", "pharmacyNpi")))
+        ));
+        return response;
     }
 
     // ======================================================================
@@ -499,9 +668,11 @@ public class DrugFormularyMCPServer {
             String  drugId,
             String  planCode,
             String  year,
-            boolean isO65) {
+            String  serviceType,
+            String  pharmacyNpi) {
 
         Map<String, Object> response = new LinkedHashMap<>();
+        boolean isO65 = SERVICE_TYPE_O65.equalsIgnoreCase(serviceType);
 
         // ── Drug identity ────────────────────────────────────────────────
         if (plan.getDrug() != null) {
@@ -511,12 +682,29 @@ public class DrugFormularyMCPServer {
         response.put("drugId",          drugId);
         response.put("planCode",        planCode);
         response.put("planYear",        year);
+        response.put("serviceType",     serviceType);
+        if (!isO65) {
+            response.put("pharmacyNpi", pharmacyNpi);
+        }
         response.put("planDescription", plan.getPlanDescription());
 
         // ── Coverage details ─────────────────────────────────────────────
         if (plan.getCoverageDetails() == null || plan.getCoverageDetails().isEmpty()) {
             response.put("found",           false);
             response.put("coverageDisplay", CoverageDisplayResolver.LABEL_NOT_COVERED);
+            response.put("coverageSummary", coverageSummary(response));
+            response.put("agent", agentEnvelope(
+                    "check_drug_coverage",
+                    "not_found",
+                    "No coverage details were found for this drug and plan.",
+                    false,
+                    coverageContextUpdates(response),
+                    Collections.emptyList(),
+                    List.of(
+                            nextToolAction("search_drugs", "Try a different drug selection.", List.of("name", "serviceType")),
+                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "serviceType"))
+                    )
+            ));
             return response;
         }
 
@@ -616,6 +804,17 @@ public class DrugFormularyMCPServer {
             ));
         }
 
+        response.put("coverageSummary", coverageSummary(response));
+        response.put("responseOptions", coverageResponseOptions(response));
+        response.put("agent", agentEnvelope(
+                "check_drug_coverage",
+                "final_answer_ready",
+                "Coverage result is ready for response generation.",
+                false,
+                coverageContextUpdates(response),
+                coverageResponseOptions(response),
+                coverageNextActions(response)
+        ));
         return response;
     }
 
@@ -623,11 +822,174 @@ public class DrugFormularyMCPServer {
     //  HELPERS
     // ======================================================================
 
+    private Map<String, Object> agentEnvelope(
+            String toolName,
+            String status,
+            String summary,
+            boolean selectionRequired,
+            Map<String, Object> contextUpdates,
+            List<Map<String, Object>> responseOptions,
+            List<Map<String, Object>> nextActions) {
+
+        Map<String, Object> agent = new LinkedHashMap<>();
+        agent.put("contractVersion", AGENT_CONTRACT_VERSION);
+        agent.put("tool", toolName);
+        agent.put("status", status);
+        agent.put("summary", summary);
+        agent.put("selectionRequired", selectionRequired);
+        agent.put("contextUpdates", contextUpdates == null ? Collections.emptyMap() : contextUpdates);
+        agent.put("responseOptions", responseOptions == null ? Collections.emptyList() : responseOptions);
+        agent.put("nextActions", nextActions == null ? Collections.emptyList() : nextActions);
+        return agent;
+    }
+
+    private Map<String, Object> nextToolAction(String toolName, String reason, List<String> requiredInputs) {
+        Map<String, Object> action = new LinkedHashMap<>();
+        action.put("type", "tool_candidate");
+        action.put("tool", toolName);
+        action.put("reason", reason);
+        action.put("requiredInputs", requiredInputs);
+        return action;
+    }
+
+    private Map<String, Object> askUserAction(String question) {
+        Map<String, Object> action = new LinkedHashMap<>();
+        action.put("type", "ask_user");
+        action.put("question", question);
+        return action;
+    }
+
+    private Map<String, Object> option(String label, String value, Map<String, Object> metadata) {
+        Map<String, Object> option = new LinkedHashMap<>();
+        option.put("label", label);
+        option.put("value", value);
+        option.put("metadata", metadata == null ? Collections.emptyMap() : metadata);
+        return option;
+    }
+
+    private Map<String, Object> coverageSummary(Map<String, Object> response) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("drugName", response.get("drugName"));
+        summary.put("drugDescription", response.get("drugDescription"));
+        summary.put("planDescription", response.get("planDescription"));
+        summary.put("covered", response.get("covered"));
+        summary.put("coverageDisplay", response.get("coverageDisplay"));
+        summary.put("tierDescription", response.get("tierDescription"));
+        summary.put("restrictions", restrictionList(asMap(response.get("utilizationManagement"))));
+
+        Map<String, Object> pricing = new LinkedHashMap<>();
+        Map<String, Object> planPricing = asMap(response.get("planPricing"));
+        Map<String, Object> postDeductable = asMap(planPricing.get("postDeductable"));
+        pricing.put("available", Boolean.TRUE.equals(postDeductable.get("available")));
+        pricing.put("totalPatientCost", postDeductable.get("totalPatientCost"));
+        pricing.put("copay", postDeductable.get("copay"));
+        pricing.put("totalCost", postDeductable.get("totalCost"));
+        pricing.put("note", response.get("pricingNote"));
+        summary.put("pricing", pricing);
+
+        summary.put("genericEquivalent", response.get("genericEquivalent"));
+        summary.put("brandEquivalent", response.get("brandEquivalent"));
+        return summary;
+    }
+
+    private List<String> restrictionList(Map<String, Object> utilizationManagement) {
+        List<String> restrictions = new ArrayList<>();
+        if (Boolean.TRUE.equals(utilizationManagement.get("priorAuthorizationRequired"))) {
+            restrictions.add("Prior authorization required");
+        }
+        if (Boolean.TRUE.equals(utilizationManagement.get("stepTherapyRequired"))) {
+            restrictions.add("Step therapy required");
+        }
+        if (Boolean.TRUE.equals(utilizationManagement.get("quantityLimitsApply"))) {
+            String detail = stringValue(utilizationManagement.get("quantityLimitDetail"));
+            restrictions.add(detail.isBlank() ? "Quantity limits apply" : detail);
+        }
+        return restrictions;
+    }
+
+    private List<Map<String, Object>> coverageResponseOptions(Map<String, Object> response) {
+        List<Map<String, Object>> options = new ArrayList<>();
+        String currentDrugId = stringValue(response.get("drugId"));
+
+        Map<String, Object> generic = asMap(response.get("genericEquivalent"));
+        if (Boolean.TRUE.equals(generic.get("available"))
+                && generic.get("drugId") != null
+                && !currentDrugId.equals(String.valueOf(generic.get("drugId")))) {
+            options.add(option(
+                    "Check generic equivalent: " + generic.get("drugName"),
+                    String.valueOf(generic.get("drugId")),
+                    generic
+            ));
+        }
+
+        Map<String, Object> brand = asMap(response.get("brandEquivalent"));
+        if (Boolean.TRUE.equals(brand.get("available"))
+                && brand.get("drugId") != null
+                && !currentDrugId.equals(String.valueOf(brand.get("drugId")))) {
+            options.add(option(
+                    "Check brand equivalent: " + brand.get("drugName"),
+                    String.valueOf(brand.get("drugId")),
+                    brand
+            ));
+        }
+        return options;
+    }
+
+    private List<Map<String, Object>> coverageNextActions(Map<String, Object> response) {
+        List<Map<String, Object>> actions = new ArrayList<>();
+        if (!coverageResponseOptions(response).isEmpty()) {
+            actions.add(nextToolAction(
+                    "check_drug_coverage",
+                    "Optionally check coverage for an equivalent drug using the same plan context.",
+                    List.of("drugId", "planCode", "year", "serviceType")
+            ));
+        }
+        actions.add(nextToolAction("get_plans", "Optionally compare this drug on another plan.", List.of("year", "serviceType")));
+        actions.add(nextToolAction("search_drugs", "Optionally look up a different drug.", List.of("name", "serviceType")));
+        return actions;
+    }
+
+    private Map<String, Object> coverageContextUpdates(Map<String, Object> response) {
+        Map<String, Object> updates = new LinkedHashMap<>();
+        copyIfPresent(response, updates, "serviceType");
+        copyIfPresent(response, updates, "drugId");
+        copyIfPresent(response, updates, "drugName");
+        copyIfPresent(response, updates, "drugDescription");
+        copyIfPresent(response, updates, "planCode");
+        copyIfPresent(response, updates, "planDescription");
+        if (response.get("planYear") != null) {
+            updates.put("year", response.get("planYear"));
+        }
+        copyIfPresent(response, updates, "pharmacyNpi");
+        if (response.get("coverageDisplay") != null) {
+            updates.put("lastCoverageDisplay", response.get("coverageDisplay"));
+        }
+        return updates;
+    }
+
+    private void copyIfPresent(Map<String, Object> source, Map<String, Object> target, String key) {
+        Object value = source.get(key);
+        if (value != null && !value.toString().isBlank()) {
+            target.put(key, value);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> asMap(Object value) {
+        return value instanceof Map ? (Map<String, Object>) value : Collections.emptyMap();
+    }
+
     private Map<String, Object> toolDef(String name, String description, Map<String, Object> schema) {
         Map<String, Object> definition = new LinkedHashMap<>();
         definition.put("name", name);
         definition.put("description", description);
         definition.put("inputSchema", schema);
+        definition.put("x-agent-contract", Map.of(
+                "version", AGENT_CONTRACT_VERSION,
+                "resultField", "agent",
+                "optionField", "responseOptions",
+                "contextUpdateField", "agent.contextUpdates"
+        ));
         definition.putAll(toolMetadata(name));
         return definition;
     }
@@ -644,7 +1006,8 @@ public class DrugFormularyMCPServer {
                                 "planType", Map.of("type", "string"),
                                 "pricingNote", Map.of("type", "string"),
                                 "nextStep", Map.of("type", "string"),
-                                "flow", Map.of("type", "array", "items", Map.of("type", "string"))
+                                "flow", Map.of("type", "array", "items", Map.of("type", "string")),
+                                "agent", Map.of("type", "object", "description", "Structured agent contract with status, contextUpdates, responseOptions, and nextActions.")
                         )
                 ));
                 metadata.put("examples", List.of(
@@ -674,8 +1037,10 @@ public class DrugFormularyMCPServer {
                         "properties", Map.of(
                                 "found", Map.of("type", "boolean"),
                                 "zipCode", Map.of("type", "string"),
-                                "radius", Map.of("type", "string"),
+                                "radius", Map.of("type", "integer"),
                                 "totalFound", Map.of("type", "integer"),
+                                "responseOptions", Map.of("type", "array", "items", Map.of("type", "object")),
+                                "agent", Map.of("type", "object"),
                                 "pharmacies", Map.of(
                                         "type", "array",
                                         "items", Map.of("type", "object", "properties", Map.of(
@@ -711,8 +1076,11 @@ public class DrugFormularyMCPServer {
                         "type", "object",
                         "properties", Map.of(
                                 "found", Map.of("type", "boolean"),
+                                "query", Map.of("type", "string"),
                                 "serviceType", Map.of("type", "string", "enum", List.of("U65", "O65")),
                                 "totalFound", Map.of("type", "integer"),
+                                "responseOptions", Map.of("type", "array", "items", Map.of("type", "object")),
+                                "agent", Map.of("type", "object"),
                                 "drugs", Map.of(
                                         "type", "array",
                                         "items", Map.of("type", "object", "properties", Map.of(
@@ -754,6 +1122,8 @@ public class DrugFormularyMCPServer {
                                 "year", Map.of("type", "string"),
                                 "serviceType", Map.of("type", "string", "enum", List.of("U65", "O65")),
                                 "totalPlans", Map.of("type", "integer"),
+                                "responseOptions", Map.of("type", "array", "items", Map.of("type", "object")),
+                                "agent", Map.of("type", "object"),
                                 "plans", Map.of(
                                         "type", "array",
                                         "items", Map.of("type", "object", "properties", Map.of(
@@ -797,6 +1167,9 @@ public class DrugFormularyMCPServer {
                 coverageProperties.put("isBrandedDrug", Map.of("type", "boolean"));
                 coverageProperties.put("genericEquivalent", Map.of("type", "object"));
                 coverageProperties.put("brandEquivalent", Map.of("type", "object"));
+                coverageProperties.put("coverageSummary", Map.of("type", "object"));
+                coverageProperties.put("responseOptions", Map.of("type", "array", "items", Map.of("type", "object")));
+                coverageProperties.put("agent", Map.of("type", "object"));
 
                 metadata.put("outputSchema", Map.of(
                         "type", "object",
@@ -854,13 +1227,36 @@ public class DrugFormularyMCPServer {
     }
 
     private Map<String, Object> errorResponse(String code, String message) {
-        return Map.of(
-            "isError", true,
-            "content", List.of(Map.of(
-                "type", "text",
-                "text", "Error [" + code + "]: " + message
-            ))
-        );
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", code);
+        error.put("message", message);
+        error.put("recoverable", "INVALID_ARGUMENT".equals(code));
+        error.put("agent", agentEnvelope(
+                "error",
+                "error",
+                message,
+                false,
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                List.of(askUserAction(message))
+        ));
+        try {
+            return Map.of(
+                "isError", true,
+                "content", List.of(Map.of(
+                    "type", "text",
+                    "text", mapper.writerWithDefaultPrettyPrinter().writeValueAsString(error)
+                ))
+            );
+        } catch (Exception e) {
+            return Map.of(
+                "isError", true,
+                "content", List.of(Map.of(
+                    "type", "text",
+                    "text", "Error [" + code + "]: " + message
+                ))
+            );
+        }
     }
 
     private String require(Map<String, Object> args, String key) {
@@ -871,6 +1267,20 @@ public class DrugFormularyMCPServer {
         return val.toString().trim();
     }
 
+    private int requireInt(Map<String, Object> args, String key, int min, int max) {
+        String raw = require(args, key);
+        try {
+            int value = Integer.parseInt(raw);
+            if (value < min || value > max) {
+                throw new IllegalArgumentException(
+                        "Argument '" + key + "' must be between " + min + " and " + max + ".");
+            }
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Argument '" + key + "' must be an integer.");
+        }
+    }
+
     private String optional(Map<String, Object> args, String key, String defaultValue) {
         Object val = args.get(key);
         return (val != null && !val.toString().isBlank()) ? val.toString().trim() : defaultValue;
@@ -878,5 +1288,9 @@ public class DrugFormularyMCPServer {
 
     private String nullSafe(String value) {
         return value != null ? value : "";
+    }
+
+    private String stringValue(Object value) {
+        return value == null ? "" : value.toString();
     }
 }

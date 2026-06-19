@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import re
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -18,6 +19,8 @@ from app.mcp_client import MCPLangChainTool, get_mcp_client
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+AGENT_CONTRACT_VERSION = "formulary-agent-result-v2"
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,7 @@ class ToolCapability:
     examples: list[dict[str, Any]] = field(default_factory=list)
     planning_hints: list[str] = field(default_factory=list)
     display_hints: dict[str, Any] = field(default_factory=dict)
+    agent_contract: dict[str, Any] = field(default_factory=dict)
     health: str = "unknown"
     timeout_seconds: int | None = None
     retry_attempts: int | None = None
@@ -147,6 +151,7 @@ class ToolRegistry:
                 examples=tool.get("examples") or [],
                 planning_hints=tool.get("x-agent-hints") or [],
                 display_hints=tool.get("x-display") or {},
+                agent_contract=tool.get("x-agent-contract") or {},
                 health=health,
                 timeout_seconds=settings.mcp_request_timeout,
                 retry_attempts=settings.mcp_max_retries,
@@ -185,24 +190,59 @@ class ToolRegistry:
 
     # Arg key aliases: LLM sometimes uses Python-style names; MCP server requires camelCase.
     _ARG_ALIASES: dict[str, dict[str, str]] = {
-        "find_pharmacy": {"zipcode": "zipCode"},
+        "*": {
+            "service_type": "serviceType",
+            "plan_year": "year",
+            "planYear": "year",
+            "zip": "zipCode",
+            "zipcode": "zipCode",
+            "zip_code": "zipCode",
+            "pharmacy_npi": "pharmacyNpi",
+        },
+        "find_pharmacy": {
+            "radiusMiles": "radius",
+            "searchRadius": "radius",
+        },
+        "search_drugs": {
+            "drug": "name",
+            "drugName": "name",
+            "query": "name",
+        },
+        "get_plans": {
+            "planType": "serviceType",
+        },
+        "check_drug_coverage": {
+            "ndc": "drugId",
+            "NDC": "drugId",
+            "drug_id": "drugId",
+            "planId": "planCode",
+            "plan_id": "planCode",
+            "plan_code": "planCode",
+        },
     }
 
     def _normalize_args(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Rename any aliased arg keys to the camelCase names the MCP server expects."""
-        aliases = self._ARG_ALIASES.get(tool_name, {})
-        if not aliases:
-            return args
+        aliases = {**self._ARG_ALIASES.get("*", {}), **self._ARG_ALIASES.get(tool_name, {})}
         normalized = {}
         for k, v in args.items():
             normalized[aliases.get(k, k)] = v
         return normalized
-    
-    
+
+    def prepare_arguments(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Normalize, coerce, and validate arguments against the MCP input schema."""
+        self._ensure()
+        prepared = self._normalize_args(tool_name, dict(args or {}))
+        prepared = self._coerce_schema_types(tool_name, prepared)
+        self._validate_args(tool_name, prepared)
+        return prepared
+
     def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self._ensure()
-        args = self._normalize_args(name, args)
-        self._validate_args(name, args)
+        args = self.prepare_arguments(name, args)
+        return self._execute_prepared(name, args)
+
+    def _execute_prepared(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         logger.info("Executing tool: %s  args=%s", name, args)
         if name not in self.names():
             raise KeyError(f"Unknown tool: '{name}'.")
@@ -237,8 +277,9 @@ class ToolRegistry:
             tool_name = call.get("tool", "")
             tool_args = call.get("args", {})
             try:
-                result = self.invoke(tool_name, tool_args)
-                return {"tool": tool_name, "args": tool_args, "result": result, "success": True}
+                prepared_args = self.prepare_arguments(tool_name, tool_args)
+                result = self._execute_prepared(tool_name, prepared_args)
+                return {"tool": tool_name, "args": prepared_args, "result": result, "success": True}
             except Exception as exc:
                 return {
                     "tool": tool_name,
@@ -261,6 +302,41 @@ class ToolRegistry:
         if missing:
             unique_missing = list(dict.fromkeys(missing))
             raise ValueError(f"Missing required argument(s) for '{tool_name}': {', '.join(unique_missing)}")
+        _validate_schema_values(tool_name, schema, args)
+
+    def _coerce_schema_types(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_def = next((t for t in self._tool_defs if t.get("name") == tool_name), None)
+        schema = (tool_def or {}).get("inputSchema") or (tool_def or {}).get("input_schema") or {}
+        properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+        coerced = dict(args)
+
+        for key, prop_schema in properties.items():
+            if key not in coerced or not isinstance(prop_schema, dict):
+                continue
+            value = coerced[key]
+            json_type = prop_schema.get("type")
+            if value in (None, ""):
+                continue
+            if key == "serviceType" and isinstance(value, str):
+                value = value.upper()
+            if json_type == "integer" and not isinstance(value, bool):
+                if isinstance(value, int):
+                    coerced[key] = value
+                elif isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+                    coerced[key] = int(value.strip())
+            elif json_type == "number" and not isinstance(value, bool):
+                if isinstance(value, (int, float)):
+                    coerced[key] = value
+                elif isinstance(value, str):
+                    try:
+                        coerced[key] = float(value.strip())
+                    except ValueError:
+                        pass
+            elif json_type == "string" and not isinstance(value, str):
+                coerced[key] = str(value)
+            elif key == "serviceType":
+                coerced[key] = value
+        return coerced
 
     def _execute_fallback(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """
@@ -276,6 +352,16 @@ class ToolRegistry:
                 "sessionStarted": True,
                 "serviceType": service_type,
                 "message": f"Started {service_type} formulary session.",
+                "agent": {
+                    "contractVersion": AGENT_CONTRACT_VERSION,
+                    "tool": "start_session",
+                    "status": "context_ready",
+                    "summary": f"{service_type} formulary context is ready.",
+                    "selectionRequired": False,
+                    "contextUpdates": {"serviceType": service_type},
+                    "responseOptions": [],
+                    "nextActions": [],
+                },
             }
         raise RuntimeError(
             f"MCP server is unavailable; fallback execution is not implemented for '{name}'."
@@ -291,7 +377,8 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             "description": "Start a U65 or O65 drug formulary session.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"serviceType": {"type": "string", "description": "U65 or O65"}},
+                "additionalProperties": False,
+                "properties": {"serviceType": _SERVICE_TYPE_SCHEMA},
                 "required": ["serviceType"],
             },
         },
@@ -300,9 +387,10 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             "description": "Find nearby pharmacies by ZIP code and radius.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
-                    "zipCode": {"type": "string"},
-                    "radius": {"type": "integer"},
+                    "zipCode": {"type": "string", "pattern": "^\\d{5}$"},
+                    "radius": {"type": "integer", "minimum": 1, "maximum": 100},
                 },
                 "required": ["zipCode", "radius"],
             },
@@ -312,9 +400,10 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             "description": "Search formulary drugs by name and plan type.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
-                    "name": {"type": "string"},
-                    "serviceType": {"type": "string"},
+                    "name": {"type": "string", "minLength": 2},
+                    "serviceType": _SERVICE_TYPE_SCHEMA,
                 },
                 "required": ["name", "serviceType"],
             },
@@ -324,9 +413,10 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             "description": "List available plans for a service type and year.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
-                    "serviceType": {"type": "string"},
-                    "year": {"type": "string"},
+                    "serviceType": _SERVICE_TYPE_SCHEMA,
+                    "year": {"type": "string", "pattern": "^20\\d{2}$"},
                 },
                 "required": ["serviceType", "year"],
             },
@@ -336,14 +426,21 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             "description": "Check coverage for a drug on a plan.",
             "inputSchema": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "drugId": {"type": "string"},
                     "planCode": {"type": "string"},
-                    "year": {"type": "string"},
-                    "serviceType": {"type": "string"},
-                    "pharmacyNpi": {"type": "string"},
+                    "year": {"type": "string", "pattern": "^20\\d{2}$"},
+                    "serviceType": _SERVICE_TYPE_SCHEMA,
+                    "pharmacyNpi": {"type": "string", "pattern": "^\\d{10}$"},
                 },
-                "required": ["drugId", "planCode", "year", "serviceType", "pharmacyNpi"],
+                "required": ["drugId", "planCode", "year", "serviceType"],
+                "allOf": [
+                    {
+                        "if": {"properties": {"serviceType": {"const": "U65"}}},
+                        "then": {"required": ["pharmacyNpi"]},
+                    }
+                ],
             },
         },
     ]
@@ -381,6 +478,60 @@ def _missing_conditional_required(schema: dict[str, Any], args: dict[str, Any]) 
     return missing
 
 
+def _validate_schema_values(tool_name: str, schema: dict[str, Any], args: dict[str, Any]) -> None:
+    """Validate the JSON Schema subset used by the MCP tool definitions."""
+    properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+    if not isinstance(properties, dict):
+        return
+
+    if schema.get("additionalProperties") is False:
+        unknown = sorted(set(args) - set(properties))
+        if unknown:
+            raise ValueError(
+                f"Unsupported argument(s) for '{tool_name}': {', '.join(unknown)}"
+            )
+
+    for key, value in args.items():
+        if key not in properties or value in (None, ""):
+            continue
+        rule = properties.get(key) or {}
+        if not isinstance(rule, dict):
+            continue
+
+        json_type = rule.get("type")
+        if json_type == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError(f"Argument '{key}' for '{tool_name}' must be an integer.")
+        if json_type == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ValueError(f"Argument '{key}' for '{tool_name}' must be a number.")
+        if json_type == "string" and not isinstance(value, str):
+            raise ValueError(f"Argument '{key}' for '{tool_name}' must be a string.")
+
+        enum_values = rule.get("enum")
+        if enum_values and value not in enum_values:
+            raise ValueError(
+                f"Argument '{key}' for '{tool_name}' must be one of: {', '.join(map(str, enum_values))}."
+            )
+
+        if "minimum" in rule and isinstance(value, (int, float)) and value < rule["minimum"]:
+            raise ValueError(
+                f"Argument '{key}' for '{tool_name}' must be >= {rule['minimum']}."
+            )
+        if "maximum" in rule and isinstance(value, (int, float)) and value > rule["maximum"]:
+            raise ValueError(
+                f"Argument '{key}' for '{tool_name}' must be <= {rule['maximum']}."
+            )
+        if "minLength" in rule and isinstance(value, str) and len(value) < rule["minLength"]:
+            raise ValueError(
+                f"Argument '{key}' for '{tool_name}' must be at least {rule['minLength']} characters."
+            )
+
+        pattern = rule.get("pattern")
+        if pattern and isinstance(value, str) and not re.fullmatch(pattern, value):
+            raise ValueError(
+                f"Argument '{key}' for '{tool_name}' does not match required pattern {pattern!r}."
+            )
+
+
 def _enhance_tool_definitions(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Add LLM-friendly metadata without changing the MCP transport contract."""
     return [_merge_tool_override(tool_def) for tool_def in tool_defs]
@@ -391,6 +542,15 @@ def _merge_tool_override(tool_def: dict[str, Any]) -> dict[str, Any]:
     name = enriched.get("name", "")
     override = _TOOL_METADATA_OVERRIDES.get(name)
     if not override:
+        enriched.setdefault(
+            "x-agent-contract",
+            {
+                "version": AGENT_CONTRACT_VERSION,
+                "resultField": "agent",
+                "optionField": "responseOptions",
+                "contextUpdateField": "agent.contextUpdates",
+            },
+        )
         return enriched
 
     if override.get("description"):
@@ -399,9 +559,18 @@ def _merge_tool_override(tool_def: dict[str, Any]) -> dict[str, Any]:
     if "inputSchema" in override:
         enriched["inputSchema"] = override["inputSchema"]
 
-    for key in ("outputSchema", "examples", "x-agent-hints", "x-display"):
+    for key in ("outputSchema", "examples", "x-agent-hints", "x-display", "x-agent-contract"):
         if key in override:
             enriched[key] = deepcopy(override[key])
+    enriched.setdefault(
+        "x-agent-contract",
+        {
+            "version": AGENT_CONTRACT_VERSION,
+            "resultField": "agent",
+            "optionField": "responseOptions",
+            "contextUpdateField": "agent.contextUpdates",
+        },
+    )
     return enriched
 
 
@@ -422,6 +591,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["serviceType"],
             "properties": {"serviceType": _SERVICE_TYPE_SCHEMA},
         },
@@ -433,6 +603,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "pricingNote": {"type": "string"},
                 "nextStep": {"type": "string"},
                 "flow": {"type": "array", "items": {"type": "string"}},
+                "agent": {"type": "object"},
             },
         },
         "examples": [
@@ -458,6 +629,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["zipCode", "radius"],
             "properties": {
                 "zipCode": {"type": "string", "pattern": "^\\d{5}$", "description": "Five-digit ZIP code."},
@@ -474,7 +646,10 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "properties": {
                 "found": {"type": "boolean"},
                 "zipCode": {"type": "string"},
-                "radius": {"type": "string"},
+                "radius": {"type": "integer"},
+                "totalFound": {"type": "integer"},
+                "responseOptions": {"type": "array", "items": {"type": "object"}},
+                "agent": {"type": "object"},
                 "pharmacies": {
                     "type": "array",
                     "items": {
@@ -509,6 +684,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["name", "serviceType"],
             "properties": {
                 "name": {"type": "string", "minLength": 2, "description": "Drug name, partial name, or NDC-like search term."},
@@ -519,8 +695,11 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "type": "object",
             "properties": {
                 "found": {"type": "boolean"},
+                "query": {"type": "string"},
                 "serviceType": _SERVICE_TYPE_SCHEMA,
                 "totalFound": {"type": "integer"},
+                "responseOptions": {"type": "array", "items": {"type": "object"}},
+                "agent": {"type": "object"},
                 "drugs": {
                     "type": "array",
                     "items": {
@@ -554,6 +733,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["year", "serviceType"],
             "properties": {
                 "year": {"type": "string", "pattern": "^20\\d{2}$", "description": "Four-digit plan year."},
@@ -567,6 +747,8 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "year": {"type": "string"},
                 "serviceType": _SERVICE_TYPE_SCHEMA,
                 "totalPlans": {"type": "integer"},
+                "responseOptions": {"type": "array", "items": {"type": "object"}},
+                "agent": {"type": "object"},
                 "plans": {
                     "type": "array",
                     "items": {
@@ -598,6 +780,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "inputSchema": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["drugId", "planCode", "year", "serviceType"],
             "properties": {
                 "drugId": {"type": "string", "description": "NDC drug ID from search_drugs."},
@@ -606,6 +789,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "serviceType": _SERVICE_TYPE_SCHEMA,
                 "pharmacyNpi": {
                     "type": "string",
+                    "pattern": "^\\d{10}$",
                     "description": "Required for U65 pricing. Do not fabricate this value; use a selected pharmacy or configured fallback.",
                 },
             },
@@ -631,6 +815,9 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "isBrandedDrug": {"type": "boolean"},
                 "genericEquivalent": {"type": "object"},
                 "brandEquivalent": {"type": "object"},
+                "coverageSummary": {"type": "object"},
+                "responseOptions": {"type": "array", "items": {"type": "object"}},
+                "agent": {"type": "object"},
             },
         },
         "examples": [

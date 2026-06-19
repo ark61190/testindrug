@@ -55,7 +55,7 @@ class SimpleRequest(BaseModel):
 
 class SimpleResponse(BaseModel):
     reply: str
-    options: list[dict[str, str]]
+    options: list[dict[str, Any]]
     step: str
     session_id: str
     session_context: dict[str, Any] = {}
@@ -94,6 +94,16 @@ def _persist_state(session: dict[str, Any], final_state: dict[str, Any]) -> None
         for key, value in ctx.items():
             if value not in (None, ""):
                 session[key] = value
+    response_options = final_state.get("response_options")
+    if isinstance(response_options, list) and response_options:
+        session["lastResponseOptions"] = response_options
+    elif final_state.get("ui_state") != "SELECTION_REQUIRED":
+        session.pop("lastResponseOptions", None)
+    selected_calls = final_state.get("selected_tool_calls")
+    if isinstance(selected_calls, list) and selected_calls:
+        session["lastToolNames"] = [
+            call.get("tool") for call in selected_calls if isinstance(call, dict) and call.get("tool")
+        ][-8:]
     if final_state.get("ui_state"):
         session["ui_state"] = final_state["ui_state"]
 

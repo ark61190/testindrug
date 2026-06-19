@@ -116,7 +116,9 @@ class ToolSelectionSignature(dspy.Signature):
     tool_plan_json: str = dspy.OutputField(
         desc=(
             "JSON object: {calls:[{tool,args,rationale,confidence}], clarification:{needed,question}, "
-            "done:boolean}. Use only tools from capabilities_json and only arguments supported by inputSchema."
+            "done:boolean}. Use only tools from capabilities_json and only arguments supported by inputSchema. "
+            "For multiple independent drugs or selected prior options, emit one call per item. "
+            "Resolve user selections from session_context.lastResponseOptions when present."
         )
     )
 
@@ -125,7 +127,7 @@ class ToolExecutionPlanningSignature(dspy.Signature):
     tool_plan_json: str = dspy.InputField(desc="Proposed MCP tool call plan JSON.")
     tool_results_json: str = dspy.InputField(desc="Prior MCP results available for dependency resolution JSON.")
     executable_plan_json: str = dspy.OutputField(
-        desc="JSON executable tool calls with resolved dependencies where possible."
+        desc="JSON executable tool calls with resolved dependencies from prior agent.contextUpdates where possible."
     )
 
 
@@ -138,7 +140,8 @@ class ResponseGenerationSignature(dspy.Signature):
     response_metadata_json: str = dspy.OutputField(
         desc=(
             "JSON object with suggested_next_steps, response_options, ui_state, confidence, citations, "
-            "and session_context_updates. response_options must be derived from tool outputs when available."
+            "and session_context_updates. Prefer tool result agent.summary, coverageSummary, "
+            "agent.responseOptions, and agent.contextUpdates when available."
         )
     )
 
