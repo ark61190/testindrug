@@ -14,15 +14,19 @@ Key modules:
 - `EntityExtractor`: extracts drug names, U65/O65 service type, year, ZIP, radius, plan hints, and flags such as pricing or alternatives requested.
 - `ClarificationPlanner`: determines missing required fields and asks focused follow-up questions.
 - `ToolPlanner`: chooses MCP capabilities from discovered tool metadata.
-- `ToolExecutionPlanner`: prepares executable tool calls after dependencies are resolved.
+- `ToolExecutionPlanner`: optional deeper DSPy pass for executable tool-call refinement when enabled.
 - `CoverageReasoner`: interprets coverage tool output.
 - `ResponseSynthesizer`: produces grounded human-readable and structured responses.
 
 DSPy programs live in `app/dspy_programs/`. Legacy deterministic compatibility modules have been removed from the production path.
 
+Latency-sensitive deployments should keep `DSPY_FAST_MODE=true`, which uses concise DSPy `Predict` modules for structured reasoning. Set `DSPY_FAST_MODE=false` to use Chain-of-Thought modules when deeper reasoning is worth the extra Bedrock latency.
+
 ## LLM
 
 The LLM understands natural language, extracts structured entities, plans tool usage, and generates user-friendly responses. It should not be treated as a source of formulary truth. Formulary facts must come from MCP tool outputs.
+
+The default fast path keeps LLM calls for intent classification, MCP tool selection, and grounded response generation. Mechanical context assembly and execution-plan pass-through are local by default and can be re-enabled with `DSPY_CONTEXT_BUILDER_ENABLED=true` and `DSPY_EXECUTION_PLANNER_ENABLED=true`.
 
 ## AWS Bedrock
 

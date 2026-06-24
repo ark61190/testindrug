@@ -82,7 +82,7 @@ DSPy owns natural-language reasoning and generation. The project includes module
 
 - `IntentParser`: classifies coverage, pricing, restrictions, alternatives, comparison, and general intents.
 - `ToolPlanner`: selects MCP tools from capability metadata.
-- `ToolExecutionPlanner`: resolves planned tool dependencies.
+- `ToolExecutionPlanner`: optional deeper DSPy pass for dependency resolution when enabled.
 - `CoverageReasoner`: reasons over coverage outputs.
 - `ResponseSynthesizer`: generates grounded human-readable and structured responses.
 - `FollowUpProgram`: proposes safe next actions.
@@ -199,8 +199,25 @@ Open:
 | `ENABLE_DIRECT_TOOL_ENDPOINT` | Enable `/tools/call` for local/admin testing |
 | `LANGSMITH_TRACING` | Enables tracing correlation when configured |
 | `AGENTIC_MAX_TOOL_ROUNDS` | Maximum DSPy tool-planning/execution rounds per turn |
+| `DSPY_FAST_MODE` | Use concise DSPy `Predict` modules instead of Chain-of-Thought for lower latency |
+| `DSPY_CONTEXT_BUILDER_ENABLED` | Enable the optional LLM context-compression step; default keeps context assembly local |
+| `DSPY_EXECUTION_PLANNER_ENABLED` | Enable the optional LLM execution-plan refinement step; default validates and executes the DSPy tool plan directly |
+| `DSPY_CAPABILITY_CACHE_ENABLED` | Cache discovered MCP capability metadata inside the workflow instance |
 | `LOG_LEVEL` | Logging level |
 | `APP_ENV` | Runtime environment |
+
+## Performance Tuning
+
+The default runtime keeps DSPy/LLM reasoning for intent, tool selection, and response generation while avoiding extra Bedrock calls for mechanical steps. For the fastest production path, keep:
+
+```bash
+DSPY_FAST_MODE=true
+DSPY_CONTEXT_BUILDER_ENABLED=false
+DSPY_EXECUTION_PLANNER_ENABLED=false
+DSPY_CAPABILITY_CACHE_ENABLED=true
+```
+
+Turn `DSPY_FAST_MODE=false`, `DSPY_CONTEXT_BUILDER_ENABLED=true`, or `DSPY_EXECUTION_PLANNER_ENABLED=true` only when you want deeper reasoning at the cost of extra latency.
 
 ## Run Tests
 

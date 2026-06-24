@@ -105,6 +105,16 @@ class Settings:
         )
         self.langsmith_tracing: bool = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
         self.agentic_max_tool_rounds: int = int(os.getenv("AGENTIC_MAX_TOOL_ROUNDS", "4"))
+        self.dspy_fast_mode: bool = os.getenv("DSPY_FAST_MODE", "true").lower() == "true"
+        self.dspy_context_builder_enabled: bool = (
+            os.getenv("DSPY_CONTEXT_BUILDER_ENABLED", "false").lower() == "true"
+        )
+        self.dspy_execution_planner_enabled: bool = (
+            os.getenv("DSPY_EXECUTION_PLANNER_ENABLED", "false").lower() == "true"
+        )
+        self.dspy_capability_cache_enabled: bool = (
+            os.getenv("DSPY_CAPABILITY_CACHE_ENABLED", "true").lower() == "true"
+        )
 
     @property
     def tool_base_url(self) -> str:

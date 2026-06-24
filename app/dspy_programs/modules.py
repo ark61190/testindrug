@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dspy
 
+from app.config import get_settings
 from app.dspy_programs.signatures import (
     ClarificationPlanningSignature,
     ClinicalQuestionAnsweringSignature,
@@ -22,9 +23,16 @@ from app.dspy_programs.signatures import (
 )
 
 
+def _predictor(signature):
+    """Use concise DSPy prediction by default; allow full CoT via config."""
+    if get_settings().dspy_fast_mode:
+        return dspy.Predict(signature)
+    return dspy.ChainOfThought(signature)
+
+
 class IntentProgram(dspy.Module):
     def __init__(self) -> None:
-        self.classify = dspy.ChainOfThought(IntentClassificationSignature)
+        self.classify = _predictor(IntentClassificationSignature)
 
     def forward(self, user_message: str, session_context: str):
         return self.classify(user_message=user_message, session_context=session_context)
@@ -36,7 +44,7 @@ class IntentParser(IntentProgram):
 
 class ContextBuilderProgram(dspy.Module):
     def __init__(self) -> None:
-        self.build = dspy.ChainOfThought(ContextBuilderSignature)
+        self.build = _predictor(ContextBuilderSignature)
 
     def forward(self, user_message: str, session_context: str, conversation_memory: str, semantic_memory: str, retrieved_context: str):
         return self.build(
@@ -50,7 +58,7 @@ class ContextBuilderProgram(dspy.Module):
 
 class EntityExtractor(dspy.Module):
     def __init__(self) -> None:
-        self.extract = dspy.ChainOfThought(EntityExtractionSignature)
+        self.extract = _predictor(EntityExtractionSignature)
 
     def forward(self, user_message: str, context_json: str):
         return self.extract(user_message=user_message, context_json=context_json)
@@ -58,7 +66,7 @@ class EntityExtractor(dspy.Module):
 
 class ClarificationPlanner(dspy.Module):
     def __init__(self) -> None:
-        self.plan = dspy.ChainOfThought(ClarificationPlanningSignature)
+        self.plan = _predictor(ClarificationPlanningSignature)
 
     def forward(self, entities_json: str, requirements_json: str):
         return self.plan(entities_json=entities_json, requirements_json=requirements_json)
@@ -66,7 +74,7 @@ class ClarificationPlanner(dspy.Module):
 
 class ToolPlannerProgram(dspy.Module):
     def __init__(self) -> None:
-        self.plan = dspy.ChainOfThought(ToolSelectionSignature)
+        self.plan = _predictor(ToolSelectionSignature)
 
     def forward(self, intent: str, context_json: str, capabilities_json: str):
         return self.plan(intent=intent, context_json=context_json, capabilities_json=capabilities_json)
@@ -78,7 +86,7 @@ class ToolPlanner(ToolPlannerProgram):
 
 class ToolExecutionPlanner(dspy.Module):
     def __init__(self) -> None:
-        self.plan = dspy.ChainOfThought(ToolExecutionPlanningSignature)
+        self.plan = _predictor(ToolExecutionPlanningSignature)
 
     def forward(self, tool_plan_json: str, tool_results_json: str):
         return self.plan(tool_plan_json=tool_plan_json, tool_results_json=tool_results_json)
@@ -86,7 +94,7 @@ class ToolExecutionPlanner(dspy.Module):
 
 class CoverageAnalysisProgram(dspy.Module):
     def __init__(self) -> None:
-        self.analyze = dspy.ChainOfThought(CoverageAnalysisSignature)
+        self.analyze = _predictor(CoverageAnalysisSignature)
 
     def forward(self, user_message: str, context_json: str, tool_results_json: str):
         return self.analyze(user_message=user_message, context_json=context_json, tool_results_json=tool_results_json)
@@ -98,7 +106,7 @@ class CoverageReasoner(CoverageAnalysisProgram):
 
 class DrugFormularySearchProgram(dspy.Module):
     def __init__(self) -> None:
-        self.search = dspy.ChainOfThought(DrugFormularySearchSignature)
+        self.search = _predictor(DrugFormularySearchSignature)
 
     def forward(self, user_message: str, context_json: str):
         return self.search(user_message=user_message, context_json=context_json)
@@ -106,7 +114,7 @@ class DrugFormularySearchProgram(dspy.Module):
 
 class EligibilityVerificationProgram(dspy.Module):
     def __init__(self) -> None:
-        self.verify = dspy.ChainOfThought(EligibilityVerificationSignature)
+        self.verify = _predictor(EligibilityVerificationSignature)
 
     def forward(self, user_message: str, context_json: str):
         return self.verify(user_message=user_message, context_json=context_json)
@@ -134,7 +142,7 @@ class PlanComparisonProgram(dspy.Module):
 
 class ClinicalBoundaryProgram(dspy.Module):
     def __init__(self) -> None:
-        self.answer = dspy.ChainOfThought(ClinicalQuestionAnsweringSignature)
+        self.answer = _predictor(ClinicalQuestionAnsweringSignature)
 
     def forward(self, user_message: str, context_json: str):
         return self.answer(user_message=user_message, context_json=context_json)
@@ -142,7 +150,7 @@ class ClinicalBoundaryProgram(dspy.Module):
 
 class ResponseProgram(dspy.Module):
     def __init__(self) -> None:
-        self.generate = dspy.ChainOfThought(ResponseGenerationSignature)
+        self.generate = _predictor(ResponseGenerationSignature)
 
     def forward(self, user_message: str, context_json: str, tool_results_json: str, citations_json: str):
         return self.generate(
@@ -159,7 +167,7 @@ class ResponseSynthesizer(ResponseProgram):
 
 class FollowUpProgram(dspy.Module):
     def __init__(self) -> None:
-        self.generate = dspy.ChainOfThought(FollowUpQuestionGenerationSignature)
+        self.generate = _predictor(FollowUpQuestionGenerationSignature)
 
     def forward(self, user_message: str, context_json: str, final_answer: str):
         return self.generate(user_message=user_message, context_json=context_json, final_answer=final_answer)
