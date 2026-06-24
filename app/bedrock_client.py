@@ -3,8 +3,8 @@ AWS Bedrock client — thin wrapper around boto3.
 All Bedrock calls go through this module.
 """
 
-import json
 import logging
+import os as _os
 from functools import lru_cache
 from typing import Any
 
@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 # The BCBS Alabama network intercepts TLS and re-signs with a corporate CA.
 # boto3 respects AWS_CA_BUNDLE automatically, but we also set REQUESTS_CA_BUNDLE
 # so that any httpx/requests calls (DSPy, LangChain) trust the same cert chain.
-import os as _os
 _CORP_CERT = _os.getenv(
     "AWS_CA_BUNDLE",
     str(_os.path.join(_os.path.dirname(__file__), "..", "bedrock.pem")),
@@ -36,16 +35,7 @@ if _os.path.exists(_CORP_CERT):
 def get_bedrock_runtime():
     """Return a cached boto3 Bedrock runtime client."""
     settings = get_settings()
-
-    session_kwargs: dict[str, Any] = {"region_name": settings.aws_region}
-    if settings.aws_access_key_id:
-        session_kwargs["aws_access_key_id"] = settings.aws_access_key_id
-    if settings.aws_secret_access_key:
-        session_kwargs["aws_secret_access_key"] = settings.aws_secret_access_key
-    if settings.aws_session_token:
-        session_kwargs["aws_session_token"] = settings.aws_session_token
-
-    session = boto3.Session(**session_kwargs)
+    session = boto3.Session(**_aws_session_kwargs(include_session_token=True))
     client = session.client(
         "bedrock-runtime",
         verify=_CORP_CERT if _os.path.exists(_CORP_CERT) else True,
@@ -60,12 +50,12 @@ def get_bedrock_runtime():
 
 
 def invoke_model(
-        prompt: str,
-        *,
-        model_id: str | None = None,
-        max_tokens: int = 4096,
-        temperature: float = 0.0,
-        system: str | None = None,
+    prompt: str,
+    *,
+    model_id: str | None = None,
+    max_tokens: int = 4096,
+    temperature: float = 0.0,
+    system: str | None = None,
 ) -> str:
     """
     Call Bedrock Converse API and return the assistant text response.
@@ -106,15 +96,22 @@ def check_bedrock_health() -> dict[str, str]:
     """Quick connectivity check — list a couple of models."""
     try:
         settings = get_settings()
-        session_kwargs: dict[str, Any] = {"region_name": settings.aws_region}
-        if settings.aws_access_key_id:
-            session_kwargs["aws_access_key_id"] = settings.aws_access_key_id
-        if settings.aws_secret_access_key:
-            session_kwargs["aws_secret_access_key"] = settings.aws_secret_access_key
-        session = boto3.Session(**session_kwargs)
+        session = boto3.Session(**_aws_session_kwargs(include_session_token=False))
         br = session.client("bedrock", region_name=settings.aws_region)
         br.list_foundation_models(byOutputModality="TEXT")
         return {"status": "ok", "region": settings.aws_region}
     except Exception as exc:
         logger.warning("Bedrock health check failed: %s", exc)
         return {"status": "error", "detail": str(exc)}
+
+
+def _aws_session_kwargs(*, include_session_token: bool) -> dict[str, Any]:
+    settings = get_settings()
+    kwargs: dict[str, Any] = {"region_name": settings.aws_region}
+    if settings.aws_access_key_id:
+        kwargs["aws_access_key_id"] = settings.aws_access_key_id
+    if settings.aws_secret_access_key:
+        kwargs["aws_secret_access_key"] = settings.aws_secret_access_key
+    if include_session_token and settings.aws_session_token:
+        kwargs["aws_session_token"] = settings.aws_session_token
+    return kwargs

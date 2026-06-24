@@ -7,6 +7,8 @@ so we create a minimal LM subclass that routes every DSPy call to our
 machinery fully intact while talking to Bedrock exclusively via boto3.
 """
 
+from __future__ import annotations
+
 import logging
 from typing import Any
 
@@ -17,6 +19,8 @@ from app.llm.base import LLMRequest
 from app.llm.factory import get_llm_provider
 
 logger = logging.getLogger(__name__)
+
+DSPyMessages = list[dict[str, Any]]
 
 
 class BedrockLM(dspy.LM):
@@ -31,20 +35,25 @@ class BedrockLM(dspy.LM):
     """
 
     def __init__(
-            self,
-            model_id: str | None = None,
-            max_tokens: int = 4096,
-            temperature: float = 0.0,
+        self,
+        model_id: str | None = None,
+        max_tokens: int = 4096,
+        temperature: float = 0.0,
     ) -> None:
         settings = get_settings()
-        self.model_id    = model_id or settings.bedrock_model_id
-        self.max_tokens  = max_tokens
+        self.model_id = model_id or settings.bedrock_model_id
+        self.max_tokens = max_tokens
         self.temperature = temperature
         # DSPy LM base requires a model string
         super().__init__(model=f"bedrock/{self.model_id}")
 
     # DSPy 2.x calls forward(); older versions call __call__() — support both
-    def forward(self, prompt: str | None = None, messages: list | None = None, **kwargs: Any) -> list[dict]:  # type: ignore[override]
+    def forward(  # type: ignore[override]
+        self,
+        prompt: str | None = None,
+        messages: DSPyMessages | None = None,
+        **kwargs: Any,
+    ) -> list[dict[str, str]]:
         """
         DSPy 2.x entry point.  Receives either:
           - messages: list of {"role": ..., "content": ...} dicts  (chat format)
@@ -54,7 +63,11 @@ class BedrockLM(dspy.LM):
         """
         system_text, user_text = self._extract_system_and_user(messages, prompt)
 
-        logger.debug("BedrockLM.forward: model=%s user_len=%d", self.model_id, len(user_text))
+        logger.debug(
+            "BedrockLM.forward: model=%s user_len=%d",
+            self.model_id,
+            len(user_text),
+        )
 
         try:
             response = get_llm_provider("bedrock").invoke(
@@ -67,14 +80,19 @@ class BedrockLM(dspy.LM):
                 )
             )
             text = response.text
-        except Exception as exc:
-            logger.error("BedrockLM.forward failed: %s", exc)
+        except Exception:
+            logger.exception("BedrockLM.forward failed")
             raise
 
         # DSPy 2.x expects a list of completion objects
         return [{"text": text, "finish_reason": "stop"}]
 
-    def __call__(self, prompt: str | None = None, messages: list | None = None, **kwargs: Any) -> list[dict]:  # type: ignore[override]
+    def __call__(  # type: ignore[override]
+        self,
+        prompt: str | None = None,
+        messages: DSPyMessages | None = None,
+        **kwargs: Any,
+    ) -> list[dict[str, str]]:
         """Fallback for DSPy versions that call __call__ directly."""
         return self.forward(prompt=prompt, messages=messages, **kwargs)
 
@@ -83,7 +101,10 @@ class BedrockLM(dspy.LM):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _extract_system_and_user(messages: list | None, prompt: str | None) -> tuple[str, str]:
+    def _extract_system_and_user(
+        messages: DSPyMessages | None,
+        prompt: str | None,
+    ) -> tuple[str, str]:
         """
         Split a messages list into (system_text, user_text).
         Falls back to prompt string if no messages provided.
@@ -92,20 +113,12 @@ class BedrockLM(dspy.LM):
             return "", prompt or ""
 
         system_parts: list[str] = []
-        user_parts:   list[str] = []
+        user_parts: list[str] = []
 
         for msg in messages:
-            role    = msg.get("role", "user")
+            role = msg.get("role", "user")
             content = msg.get("content", "")
-
-            # content can be a string or a list of {"type": "text", "text": "..."} parts
-            if isinstance(content, list):
-                text = " ".join(
-                    part.get("text", "") if isinstance(part, dict) else str(part)
-                    for part in content
-                )
-            else:
-                text = str(content)
+            text = _message_content_text(content)
 
             if role == "system":
                 system_parts.append(text)
@@ -113,6 +126,17 @@ class BedrockLM(dspy.LM):
                 user_parts.append(f"{role.upper()}: {text}")
 
         return "\n".join(system_parts), "\n\n".join(user_parts)
+
+
+def _message_content_text(content: Any) -> str:
+    """Return text from DSPy/OpenAI-style message content."""
+    if not isinstance(content, list):
+        return str(content)
+
+    return " ".join(
+        part.get("text", "") if isinstance(part, dict) else str(part)
+        for part in content
+    )
 
 
 def configure_dspy() -> BedrockLM:

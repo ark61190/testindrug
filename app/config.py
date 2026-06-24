@@ -21,9 +21,34 @@ MCP client tuning:
 
 import os
 from functools import lru_cache
+
 from dotenv import load_dotenv
 
 load_dotenv()
+
+_DEFAULT_BEDROCK_MODEL_ID = (
+    "arn:aws:bedrock:us-east-1:829454406896:"
+    "application-inference-profile/wi5r2vn01z53"
+)
+_TRUE_VALUES = {"1", "true", "yes", "y", "on"}
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in _TRUE_VALUES
+
+
+def _env_int(name: str, default: int) -> int:
+    raw_value = os.getenv(name)
+    return int(raw_value) if raw_value not in (None, "") else default
+
+
+def _env_optional_int(name: str) -> int | None:
+    raw_value = os.getenv(name)
+    return int(raw_value) if raw_value not in (None, "") else None
+
+
+def _env_csv(name: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
 
 
 class Settings:
@@ -33,16 +58,9 @@ class Settings:
         self.aws_access_key_id: str | None = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key: str | None = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_session_token: str | None = os.getenv("AWS_SESSION_TOKEN")
-        self.bedrock_model_id: str = os.getenv(
-            "BEDROCK_MODEL_ID",
-            "arn:aws:bedrock:us-east-1:829454406896:application-inference-profile/wi5r2vn01z53",
-        )
+        self.bedrock_model_id: str = os.getenv("BEDROCK_MODEL_ID", _DEFAULT_BEDROCK_MODEL_ID)
         self.llm_provider: str = os.getenv("LLM_PROVIDER", "bedrock")
-        self.bedrock_failover_model_ids: list[str] = [
-            model.strip()
-            for model in os.getenv("BEDROCK_FAILOVER_MODEL_IDS", "").split(",")
-            if model.strip()
-        ]
+        self.bedrock_failover_model_ids: list[str] = _env_csv("BEDROCK_FAILOVER_MODEL_IDS")
         self.default_year: str | None = os.getenv("DEFAULT_COVERAGE_YEAR") or None
 
         # ── Java MCP server (direct, no Kong) ────────────────────────────────
@@ -55,7 +73,7 @@ class Settings:
         # ── Kong gateway ──────────────────────────────────────────────────────
         # When USE_KONG=true, all MCP requests are sent through Kong.
         # Kong passthrough URL: https://apidev.bcbsal.org/prime-drug/mcp
-        self.use_kong: bool = os.getenv("USE_KONG", "false").lower() == "true"
+        self.use_kong: bool = _env_bool("USE_KONG")
         self.kong_base_url: str = os.getenv(
             "KONG_BASE_URL",
             "https://apidev.bcbsal.org/prime-drug/mcp",
@@ -73,48 +91,43 @@ class Settings:
             "/prime-drug-rest-api/mcp",
         )
         # Per-request timeout in seconds.
-        _raw_timeout = os.getenv("MCP_REQUEST_TIMEOUT", "20")
-        self.mcp_request_timeout: int = int(_raw_timeout)
+        self.mcp_request_timeout: int = _env_int("MCP_REQUEST_TIMEOUT", 20)
 
         # Max retry attempts on transient HTTP errors (5xx, timeouts).
-        _raw_retries = os.getenv("MCP_MAX_RETRIES", "3")
-        self.mcp_max_retries: int = int(_raw_retries)
-        self.mcp_discovery_required: bool = (
-            os.getenv("MCP_DISCOVERY_REQUIRED", "false").lower() == "true"
-        )
+        self.mcp_max_retries: int = _env_int("MCP_MAX_RETRIES", 3)
+        self.mcp_discovery_required: bool = _env_bool("MCP_DISCOVERY_REQUIRED")
         self.tool_start_session: str = os.getenv("TOOL_START_SESSION", "start_session")
         self.tool_search_drugs: str = os.getenv("TOOL_SEARCH_DRUGS", "search_drugs")
         self.tool_get_plans: str = os.getenv("TOOL_GET_PLANS", "get_plans")
         self.tool_find_pharmacy: str = os.getenv("TOOL_FIND_PHARMACY", "find_pharmacy")
-        self.tool_check_coverage: str = os.getenv("TOOL_CHECK_COVERAGE", "check_drug_coverage")
+        self.tool_check_coverage: str = os.getenv(
+            "TOOL_CHECK_COVERAGE",
+            "check_drug_coverage",
+        )
 
         # ── Pharmacy search defaults ──────────────────────────────────────────
         # Set DEFAULT_PHARMACY_RADIUS in env to override.
         # If not set, a missing radius triggers user prompt.
-        _raw_radius = os.getenv("DEFAULT_PHARMACY_RADIUS")
-        self.default_pharmacy_radius: int | None = int(_raw_radius) if _raw_radius else None
-        self.o65_default_pharmacy_npi: str = os.getenv("O65_DEFAULT_PHARMACY_NPI", "0000000000")
+        self.default_pharmacy_radius: int | None = _env_optional_int("DEFAULT_PHARMACY_RADIUS")
+        self.o65_default_pharmacy_npi: str = os.getenv(
+            "O65_DEFAULT_PHARMACY_NPI",
+            "0000000000",
+        )
         self.u65_fallback_pharmacy_npi: str = os.getenv("U65_FALLBACK_PHARMACY_NPI", "")
 
         # ── App ───────────────────────────────────────────────────────────────
         self.log_level: str = os.getenv("LOG_LEVEL", "INFO")
         self.app_env: str = os.getenv("APP_ENV", "development")
-        self.enable_direct_tool_endpoint: bool = (
-            os.getenv("ENABLE_DIRECT_TOOL_ENDPOINT", str(self.app_env != "production")).lower()
-            == "true"
+        self.enable_direct_tool_endpoint: bool = _env_bool(
+            "ENABLE_DIRECT_TOOL_ENDPOINT",
+            self.app_env != "production",
         )
-        self.langsmith_tracing: bool = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
-        self.agentic_max_tool_rounds: int = int(os.getenv("AGENTIC_MAX_TOOL_ROUNDS", "4"))
-        self.dspy_fast_mode: bool = os.getenv("DSPY_FAST_MODE", "true").lower() == "true"
-        self.dspy_context_builder_enabled: bool = (
-            os.getenv("DSPY_CONTEXT_BUILDER_ENABLED", "false").lower() == "true"
-        )
-        self.dspy_execution_planner_enabled: bool = (
-            os.getenv("DSPY_EXECUTION_PLANNER_ENABLED", "false").lower() == "true"
-        )
-        self.dspy_capability_cache_enabled: bool = (
-            os.getenv("DSPY_CAPABILITY_CACHE_ENABLED", "true").lower() == "true"
-        )
+        self.langsmith_tracing: bool = _env_bool("LANGSMITH_TRACING")
+        self.agentic_max_tool_rounds: int = _env_int("AGENTIC_MAX_TOOL_ROUNDS", 4)
+        self.dspy_fast_mode: bool = _env_bool("DSPY_FAST_MODE", True)
+        self.dspy_context_builder_enabled: bool = _env_bool("DSPY_CONTEXT_BUILDER_ENABLED")
+        self.dspy_execution_planner_enabled: bool = _env_bool("DSPY_EXECUTION_PLANNER_ENABLED")
+        self.dspy_capability_cache_enabled: bool = _env_bool("DSPY_CAPABILITY_CACHE_ENABLED", True)
 
     @property
     def tool_base_url(self) -> str:

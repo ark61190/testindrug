@@ -46,7 +46,14 @@ class ContextBuilderProgram(dspy.Module):
     def __init__(self) -> None:
         self.build = _predictor(ContextBuilderSignature)
 
-    def forward(self, user_message: str, session_context: str, conversation_memory: str, semantic_memory: str, retrieved_context: str):
+    def forward(
+        self,
+        user_message: str,
+        session_context: str,
+        conversation_memory: str,
+        semantic_memory: str,
+        retrieved_context: str,
+    ):
         return self.build(
             user_message=user_message,
             session_context=session_context,
@@ -77,7 +84,11 @@ class ToolPlannerProgram(dspy.Module):
         self.plan = _predictor(ToolSelectionSignature)
 
     def forward(self, intent: str, context_json: str, capabilities_json: str):
-        return self.plan(intent=intent, context_json=context_json, capabilities_json=capabilities_json)
+        return self.plan(
+            intent=intent,
+            context_json=context_json,
+            capabilities_json=capabilities_json,
+        )
 
 
 class ToolPlanner(ToolPlannerProgram):
@@ -97,7 +108,11 @@ class CoverageAnalysisProgram(dspy.Module):
         self.analyze = _predictor(CoverageAnalysisSignature)
 
     def forward(self, user_message: str, context_json: str, tool_results_json: str):
-        return self.analyze(user_message=user_message, context_json=context_json, tool_results_json=tool_results_json)
+        return self.analyze(
+            user_message=user_message,
+            context_json=context_json,
+            tool_results_json=tool_results_json,
+        )
 
 
 class CoverageReasoner(CoverageAnalysisProgram):
@@ -124,7 +139,12 @@ class DrugAlternativeProgram(dspy.Module):
     def __init__(self) -> None:
         self.recommend = dspy.MultiChainComparison(DrugAlternativeRecommendationSignature)
 
-    def forward(self, user_message: str, context_json: str, coverage_results_json: str):
+    def forward(
+        self,
+        user_message: str,
+        context_json: str,
+        coverage_results_json: str,
+    ):
         return self.recommend(
             user_message=user_message,
             context_json=context_json,
@@ -137,7 +157,11 @@ class PlanComparisonProgram(dspy.Module):
         self.compare = dspy.ProgramOfThought(PlanComparisonSignature)
 
     def forward(self, user_message: str, context_json: str, plan_results_json: str):
-        return self.compare(user_message=user_message, context_json=context_json, plan_results_json=plan_results_json)
+        return self.compare(
+            user_message=user_message,
+            context_json=context_json,
+            plan_results_json=plan_results_json,
+        )
 
 
 class ClinicalBoundaryProgram(dspy.Module):
@@ -152,7 +176,13 @@ class ResponseProgram(dspy.Module):
     def __init__(self) -> None:
         self.generate = _predictor(ResponseGenerationSignature)
 
-    def forward(self, user_message: str, context_json: str, tool_results_json: str, citations_json: str):
+    def forward(
+        self,
+        user_message: str,
+        context_json: str,
+        tool_results_json: str,
+        citations_json: str,
+    ):
         return self.generate(
             user_message=user_message,
             context_json=context_json,
@@ -170,4 +200,8 @@ class FollowUpProgram(dspy.Module):
         self.generate = _predictor(FollowUpQuestionGenerationSignature)
 
     def forward(self, user_message: str, context_json: str, final_answer: str):
-        return self.generate(user_message=user_message, context_json=context_json, final_answer=final_answer)
+        return self.generate(
+            user_message=user_message,
+            context_json=context_json,
+            final_answer=final_answer,
+        )

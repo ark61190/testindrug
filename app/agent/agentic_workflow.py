@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
@@ -32,6 +32,80 @@ from app.dspy_programs.modules import (
 from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
+
+_AGENT_CONTRACT_VERSION = "formulary-agent-result-v2"
+_TOOL_RESULT_LIST_KEYS = ("responseOptions", "drugs", "plans", "pharmacies")
+_TOOL_RESULT_KEEP_KEYS = {
+    "found",
+    "query",
+    "message",
+    "serviceType",
+    "planType",
+    "pricingNote",
+    "drugId",
+    "drugName",
+    "drugDescription",
+    "planCode",
+    "planDescription",
+    "year",
+    "planYear",
+    "pharmacyNpi",
+    "pharmacyName",
+    "zipCode",
+    "radius",
+    "totalFound",
+    "totalPlans",
+    "covered",
+    "coverageDisplay",
+    "tierCode",
+    "tierDescription",
+    "coverageSummary",
+    "genericEquivalent",
+    "brandEquivalent",
+    "agent",
+}
+_CONTEXT_UPDATE_KEYS = (
+    "serviceType",
+    "drugId",
+    "drugName",
+    "drugDescription",
+    "planCode",
+    "planDescription",
+    "year",
+    "planYear",
+    "pharmacyNpi",
+    "pharmacyName",
+)
+_OPTION_TOOL_METADATA_KEYS = (
+    ("drugId", "search_drugs"),
+    ("planCode", "get_plans"),
+    ("pharmacyNpi", "find_pharmacy"),
+)
+
+
+@dataclass
+class _AgentTurn:
+    message: str
+    session_context: dict[str, Any]
+    memory: dict[str, Any]
+    retrieved_context: list[dict[str, Any]]
+    tool_results: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _ToolLoopResult:
+    selected_calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_errors: list[str] = field(default_factory=list)
+    plan_history: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _ResponseDraft:
+    answer: str
+    suggested_next_steps: str
+    response_options: list[dict[str, Any]]
+    ui_state: str
+    metadata: dict[str, Any]
 
 
 class DSPyAgenticWorkflow:
@@ -78,103 +152,106 @@ class DSPyAgenticWorkflow:
     def invoke(self, initial_state: dict[str, Any]) -> dict[str, Any]:
         workflow_started = time.perf_counter()
         performance: dict[str, int] = {}
-        message = str(initial_state.get("question") or "").strip()
+        turn = self._prepare_turn(initial_state)
+
+        context_json = self._build_context_json_timed(turn, performance)
+        intent, intent_reasoning = self._parse_intent(turn, context_json, performance)
+        tool_loop = self._run_tool_loop(turn, intent, context_json, performance)
+
+        context_json = self._build_context_json_timed(turn, performance)
+        response = self._synthesize_response(
+            turn,
+            context_json,
+            tool_loop.plan_history,
+            performance,
+        )
+        self._apply_response_metadata(turn, response, tool_loop.selected_calls)
+
+        performance["total_ms"] = _elapsed_ms(workflow_started)
+        logger.debug("[agentic_workflow] performance=%s", performance)
+
+        return self._final_state(
+            turn=turn,
+            intent=intent,
+            intent_reasoning=intent_reasoning,
+            tool_loop=tool_loop,
+            response=response,
+            performance=performance,
+        )
+
+    def _prepare_turn(self, initial_state: dict[str, Any]) -> _AgentTurn:
         session_context = dict(initial_state.get("session_context") or {})
         if not session_context.get("year"):
             session_context["year"] = self.settings.default_year or str(date.today().year)
 
-        memory = initial_state.get("memory") or {}
-        retrieved_context = initial_state.get("retrieved_context") or []
+        return _AgentTurn(
+            message=str(initial_state.get("question") or "").strip(),
+            session_context=session_context,
+            memory=initial_state.get("memory") or {},
+            retrieved_context=initial_state.get("retrieved_context") or [],
+        )
+
+    def _build_context_json_timed(self, turn: _AgentTurn, performance: dict[str, int]) -> str:
         stage_started = time.perf_counter()
         context_json = self._build_context_json(
-            message=message,
-            session_context=session_context,
-            memory=memory,
-            retrieved_context=retrieved_context,
-            tool_results=[],
+            message=turn.message,
+            session_context=turn.session_context,
+            memory=turn.memory,
+            retrieved_context=turn.retrieved_context,
+            tool_results=turn.tool_results,
         )
         _add_elapsed_ms(performance, "context_ms", stage_started)
+        return context_json
 
+    def _parse_intent(
+        self,
+        turn: _AgentTurn,
+        context_json: str,
+        performance: dict[str, int],
+    ) -> tuple[str, str]:
         stage_started = time.perf_counter()
-        intent_prediction = self.intent_parser.forward(
-            user_message=message,
+        prediction = self.intent_parser.forward(
+            user_message=turn.message,
             session_context=context_json,
         )
         _add_elapsed_ms(performance, "dspy_intent_ms", stage_started)
-        intent = str(getattr(intent_prediction, "intent", "general") or "general")
-        intent_reasoning = str(
-            getattr(intent_prediction, "rationale", "")
-            or getattr(intent_prediction, "reasoning", "")
+
+        intent = str(getattr(prediction, "intent", "general") or "general")
+        reasoning = str(
+            getattr(prediction, "rationale", "")
+            or getattr(prediction, "reasoning", "")
             or ""
         )
+        return intent, reasoning
 
-        tool_results: list[dict[str, Any]] = []
-        selected_calls: list[dict[str, Any]] = []
-        tool_errors: list[str] = []
-        plan_history: list[dict[str, Any]] = []
+    def _run_tool_loop(
+        self,
+        turn: _AgentTurn,
+        intent: str,
+        initial_context_json: str,
+        performance: dict[str, int],
+    ) -> _ToolLoopResult:
+        loop = _ToolLoopResult()
+        context_json = initial_context_json
         seen_call_keys: set[str] = set()
 
         for round_index in range(self.max_tool_rounds):
-            if round_index > 0 or tool_results:
-                stage_started = time.perf_counter()
-                context_json = self._build_context_json(
-                    message=message,
-                    session_context=session_context,
-                    memory=memory,
-                    retrieved_context=retrieved_context,
-                    tool_results=tool_results,
-                )
-                _add_elapsed_ms(performance, "context_ms", stage_started)
-            stage_started = time.perf_counter()
-            plan_prediction = self.tool_planner.forward(
-                intent=intent,
-                context_json=context_json,
-                capabilities_json=self._capabilities_json(),
-            )
-            _add_elapsed_ms(performance, "dspy_tool_planning_ms", stage_started)
-            tool_plan_json = str(getattr(plan_prediction, "tool_plan_json", "") or "{}")
+            if round_index > 0 or turn.tool_results:
+                context_json = self._build_context_json_timed(turn, performance)
 
-            executable_plan_json = tool_plan_json
-            if self.use_execution_planner and self.execution_planner is not None:
-                stage_started = time.perf_counter()
-                execution_prediction = self.execution_planner.forward(
-                    tool_plan_json=tool_plan_json,
-                    tool_results_json=_json_dumps(_compact_tool_results(tool_results)),
-                )
-                executable_plan_json = str(
-                    getattr(execution_prediction, "executable_plan_json", "") or tool_plan_json
-                )
-                _add_elapsed_ms(performance, "dspy_execution_planning_ms", stage_started)
+            plan_doc = self._plan_tools(intent, context_json, turn.tool_results, performance)
+            loop.plan_history.append(plan_doc)
 
-            plan_doc = _parse_json_object(executable_plan_json) or _parse_json_object(tool_plan_json) or {}
-            plan_history.append(plan_doc)
             calls = self._extract_calls(
                 plan_doc,
-                session_context=session_context,
-                tool_results=tool_results,
+                session_context=turn.session_context,
+                tool_results=turn.tool_results,
             )
-            new_calls = []
-            for call in calls:
-                key = _call_key(call)
-                if key in seen_call_keys:
-                    continue
-                seen_call_keys.add(key)
-                new_calls.append(call)
-
+            new_calls = _dedupe_calls(calls, seen_call_keys)
             if not new_calls:
                 break
 
-            selected_calls.extend(new_calls)
-            stage_started = time.perf_counter()
-            round_results = self.registry.invoke_many(new_calls)
-            _add_elapsed_ms(performance, "mcp_tool_execution_ms", stage_started)
-            tool_results.extend(round_results)
-            tool_errors.extend(
-                str(result.get("error"))
-                for result in round_results
-                if not result.get("success") and result.get("error")
-            )
-            _merge_tool_results_into_context(session_context, round_results)
+            self._execute_tool_calls(turn, new_calls, loop, performance)
 
             if _plan_done(plan_doc) or _requires_user_input(plan_doc):
                 break
@@ -186,77 +263,168 @@ class DSPyAgenticWorkflow:
                 [call.get("tool") for call in new_calls],
             )
 
+        return loop
+
+    def _plan_tools(
+        self,
+        intent: str,
+        context_json: str,
+        tool_results: list[dict[str, Any]],
+        performance: dict[str, int],
+    ) -> dict[str, Any]:
         stage_started = time.perf_counter()
-        context_json = self._build_context_json(
-            message=message,
-            session_context=session_context,
-            memory=memory,
-            retrieved_context=retrieved_context,
-            tool_results=tool_results,
-        )
-        _add_elapsed_ms(performance, "context_ms", stage_started)
-        stage_started = time.perf_counter()
-        response_prediction = self.response_synthesizer.forward(
-            user_message=message,
+        prediction = self.tool_planner.forward(
+            intent=intent,
             context_json=context_json,
+            capabilities_json=self._capabilities_json(),
+        )
+        _add_elapsed_ms(performance, "dspy_tool_planning_ms", stage_started)
+
+        tool_plan_json = str(getattr(prediction, "tool_plan_json", "") or "{}")
+        executable_plan_json = self._refine_execution_plan(
+            tool_plan_json,
+            tool_results,
+            performance,
+        )
+        return _parse_json_object(executable_plan_json) or _parse_json_object(tool_plan_json) or {}
+
+    def _refine_execution_plan(
+        self,
+        tool_plan_json: str,
+        tool_results: list[dict[str, Any]],
+        performance: dict[str, int],
+    ) -> str:
+        if not self.use_execution_planner or self.execution_planner is None:
+            return tool_plan_json
+
+        stage_started = time.perf_counter()
+        prediction = self.execution_planner.forward(
+            tool_plan_json=tool_plan_json,
             tool_results_json=_json_dumps(_compact_tool_results(tool_results)),
-            citations_json=_json_dumps(_citations_from_retrieval(retrieved_context)),
+        )
+        _add_elapsed_ms(performance, "dspy_execution_planning_ms", stage_started)
+        return str(getattr(prediction, "executable_plan_json", "") or tool_plan_json)
+
+    def _execute_tool_calls(
+        self,
+        turn: _AgentTurn,
+        calls: list[dict[str, Any]],
+        loop: _ToolLoopResult,
+        performance: dict[str, int],
+    ) -> None:
+        loop.selected_calls.extend(calls)
+
+        stage_started = time.perf_counter()
+        round_results = self.registry.invoke_many(calls)
+        _add_elapsed_ms(performance, "mcp_tool_execution_ms", stage_started)
+
+        turn.tool_results.extend(round_results)
+        loop.tool_errors.extend(
+            str(result.get("error"))
+            for result in round_results
+            if not result.get("success") and result.get("error")
+        )
+        _merge_tool_results_into_context(turn.session_context, round_results)
+
+    def _synthesize_response(
+        self,
+        turn: _AgentTurn,
+        context_json: str,
+        plan_history: list[dict[str, Any]],
+        performance: dict[str, int],
+    ) -> _ResponseDraft:
+        stage_started = time.perf_counter()
+        prediction = self.response_synthesizer.forward(
+            user_message=turn.message,
+            context_json=context_json,
+            tool_results_json=_json_dumps(_compact_tool_results(turn.tool_results)),
+            citations_json=_json_dumps(_citations_from_retrieval(turn.retrieved_context)),
         )
         _add_elapsed_ms(performance, "dspy_response_ms", stage_started)
-        answer = str(getattr(response_prediction, "answer", "") or "").strip()
-        metadata = _parse_json_object(str(getattr(response_prediction, "response_metadata_json", "") or "{}")) or {}
 
-        session_context.update(_dict_or_empty(metadata.get("session_context_updates")))
-        suggested_next_steps = metadata.get("suggested_next_steps") or []
-        if isinstance(suggested_next_steps, str):
-            suggested_next_steps_text = suggested_next_steps
-        else:
-            suggested_next_steps_text = ", ".join(str(item) for item in suggested_next_steps if item)
-
+        metadata = (
+            _parse_json_object(str(getattr(prediction, "response_metadata_json", "") or "{}"))
+            or {}
+        )
+        answer = str(getattr(prediction, "answer", "") or "").strip()
         if not answer:
-            answer = _fallback_answer(plan_history, tool_results)
+            answer = _fallback_answer(plan_history, turn.tool_results)
 
         response_options = _list_of_dicts(metadata.get("response_options"))
         if not response_options:
-            response_options = _response_options_from_tool_results(tool_results)
-        ui_state = str(metadata.get("ui_state") or _ui_state_from_tool_results(tool_results) or "AGENTIC")
-        if response_options:
-            session_context["lastResponseOptions"] = response_options
-            _merge_option_history(session_context, response_options)
+            response_options = _response_options_from_tool_results(turn.tool_results)
+
+        return _ResponseDraft(
+            answer=answer,
+            suggested_next_steps=_suggested_next_steps_text(metadata.get("suggested_next_steps")),
+            response_options=response_options,
+            ui_state=str(
+                metadata.get("ui_state")
+                or _ui_state_from_tool_results(turn.tool_results)
+                or "AGENTIC"
+            ),
+            metadata=metadata,
+        )
+
+    def _apply_response_metadata(
+        self,
+        turn: _AgentTurn,
+        response: _ResponseDraft,
+        selected_calls: list[dict[str, Any]],
+    ) -> None:
+        turn.session_context.update(
+            _dict_or_empty(response.metadata.get("session_context_updates"))
+        )
+
+        if response.response_options:
+            turn.session_context["lastResponseOptions"] = response.response_options
+            _merge_option_history(turn.session_context, response.response_options)
         else:
-            session_context.pop("lastResponseOptions", None)
+            turn.session_context.pop("lastResponseOptions", None)
+
         if selected_calls:
-            session_context["lastToolNames"] = [
+            turn.session_context["lastToolNames"] = [
                 call.get("tool") for call in selected_calls if call.get("tool")
             ][-8:]
-        performance["total_ms"] = _elapsed_ms(workflow_started)
-        logger.debug("[agentic_workflow] performance=%s", performance)
 
+    def _final_state(
+        self,
+        *,
+        turn: _AgentTurn,
+        intent: str,
+        intent_reasoning: str,
+        tool_loop: _ToolLoopResult,
+        response: _ResponseDraft,
+        performance: dict[str, int],
+    ) -> dict[str, Any]:
         return {
-            "question": message,
-            "session_context": session_context,
+            "question": turn.message,
+            "session_context": turn.session_context,
             "intent": intent,
             "intent_reasoning": intent_reasoning,
-            "selected_tool_calls": selected_calls,
-            "tool_results": tool_results,
-            "tool_errors": tool_errors,
-            "answer": answer,
-            "suggested_next_steps": suggested_next_steps_text,
-            "response_options": response_options,
-            "ui_state": ui_state,
-            "conversation_step": ui_state,
-            "steps_executed": [
-                "dspy_intent",
-                "dspy_context" if self.use_context_builder else "context_assembly",
-                "dspy_tool_planning",
-                "dspy_execution_planning" if self.use_execution_planner else "validated_tool_plan",
-                "mcp_tool_execution",
-                "dspy_response",
-            ],
-            "tool_plan_history": plan_history,
+            "selected_tool_calls": tool_loop.selected_calls,
+            "tool_results": turn.tool_results,
+            "tool_errors": tool_loop.tool_errors,
+            "answer": response.answer,
+            "suggested_next_steps": response.suggested_next_steps,
+            "response_options": response.response_options,
+            "ui_state": response.ui_state,
+            "conversation_step": response.ui_state,
+            "steps_executed": self._steps_executed(),
+            "tool_plan_history": tool_loop.plan_history,
             "performance": performance,
             "error": None,
         }
+
+    def _steps_executed(self) -> list[str]:
+        return [
+            "dspy_intent",
+            "dspy_context" if self.use_context_builder else "context_assembly",
+            "dspy_tool_planning",
+            "dspy_execution_planning" if self.use_execution_planner else "validated_tool_plan",
+            "mcp_tool_execution",
+            "dspy_response",
+        ]
 
     def _build_context_json(
         self,
@@ -289,7 +457,7 @@ class DSPyAgenticWorkflow:
             parsed_context = _parse_json_object(context_json)
             if parsed_context:
                 parsed_context["tool_results"] = _compact_tool_results(tool_results)
-                parsed_context["agent_contract_version"] = "formulary-agent-result-v2"
+                parsed_context["agent_contract_version"] = _AGENT_CONTRACT_VERSION
                 return _json_dumps(parsed_context)
         except Exception as exc:
             logger.debug("DSPy context builder fallback: %s", exc)
@@ -308,7 +476,7 @@ class DSPyAgenticWorkflow:
 
         capabilities_json = _json_dumps(
             {
-                "agent_contract_version": "formulary-agent-result-v2",
+                "agent_contract_version": _AGENT_CONTRACT_VERSION,
                 "tools": self.registry.list_definitions(),
                 "capabilities": [asdict(capability) for capability in self.registry.capabilities()],
             }
@@ -400,9 +568,28 @@ def _plain_context_json(
             "memory": memory,
             "retrieved_context": retrieved_context,
             "tool_results": _compact_tool_results(tool_results),
-            "agent_contract_version": "formulary-agent-result-v2",
+            "agent_contract_version": _AGENT_CONTRACT_VERSION,
         }
     )
+
+
+def _dedupe_calls(calls: list[dict[str, Any]], seen_call_keys: set[str]) -> list[dict[str, Any]]:
+    new_calls: list[dict[str, Any]] = []
+    for call in calls:
+        key = _call_key(call)
+        if key in seen_call_keys:
+            continue
+        seen_call_keys.add(key)
+        new_calls.append(call)
+    return new_calls
+
+
+def _suggested_next_steps_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value if item)
+    return ""
 
 
 def _resolve_argument_placeholders(
@@ -530,7 +717,13 @@ def _parse_json(text: str) -> Any:
 
 
 def _call_key(call: dict[str, Any]) -> str:
-    return f"{call.get('tool')}:{json.dumps(call.get('args', {}), default=str, ensure_ascii=False, sort_keys=True)}"
+    args_json = json.dumps(
+        call.get("args", {}),
+        default=str,
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return f"{call.get('tool')}:{args_json}"
 
 
 def _plan_done(plan_doc: dict[str, Any]) -> bool:
@@ -571,37 +764,8 @@ def _compact_tool_results(results: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def _compact_result_payload(result: dict[str, Any]) -> dict[str, Any]:
-    keep_keys = {
-        "found",
-        "query",
-        "message",
-        "serviceType",
-        "planType",
-        "pricingNote",
-        "drugId",
-        "drugName",
-        "drugDescription",
-        "planCode",
-        "planDescription",
-        "year",
-        "planYear",
-        "pharmacyNpi",
-        "pharmacyName",
-        "zipCode",
-        "radius",
-        "totalFound",
-        "totalPlans",
-        "covered",
-        "coverageDisplay",
-        "tierCode",
-        "tierDescription",
-        "coverageSummary",
-        "genericEquivalent",
-        "brandEquivalent",
-        "agent",
-    }
-    compact = {key: result[key] for key in keep_keys if key in result}
-    for key in ("responseOptions", "drugs", "plans", "pharmacies"):
+    compact = {key: result[key] for key in _TOOL_RESULT_KEEP_KEYS if key in result}
+    for key in _TOOL_RESULT_LIST_KEYS:
         value = result.get(key)
         if isinstance(value, list):
             compact[key] = value
@@ -646,18 +810,20 @@ def _merge_option_history(ctx: dict[str, Any], options: list[dict[str, Any]]) ->
         tool = str(option.get("sourceTool") or option.get("tool") or "unknown")
         if not tool or tool == "unknown":
             metadata = option.get("metadata") if isinstance(option.get("metadata"), dict) else {}
-            if metadata.get("drugId"):
-                tool = "search_drugs"
-            elif metadata.get("planCode"):
-                tool = "get_plans"
-            elif metadata.get("pharmacyNpi"):
-                tool = "find_pharmacy"
+            for metadata_key, source_tool in _OPTION_TOOL_METADATA_KEYS:
+                if metadata.get(metadata_key):
+                    tool = source_tool
+                    break
         bucket = history.get(tool)
         if not isinstance(bucket, list):
             bucket = []
 
         key = f"{option.get('value')}:{option.get('label')}"
-        existing_keys = {f"{item.get('value')}:{item.get('label')}" for item in bucket if isinstance(item, dict)}
+        existing_keys = {
+            f"{item.get('value')}:{item.get('label')}"
+            for item in bucket
+            if isinstance(item, dict)
+        }
         if key not in existing_keys:
             bucket.append(option)
         history[tool] = bucket
@@ -698,18 +864,7 @@ def _merge_tool_results_into_context(ctx: dict[str, Any], results: list[dict[str
             _dict_or_empty(agent.get("contextUpdates")),
             _dict_or_empty(result.get("sessionContextUpdates")),
         ):
-            for key in (
-                "serviceType",
-                "drugId",
-                "drugName",
-                "drugDescription",
-                "planCode",
-                "planDescription",
-                "year",
-                "planYear",
-                "pharmacyNpi",
-                "pharmacyName",
-            ):
+            for key in _CONTEXT_UPDATE_KEYS:
                 remember(key, source.get(key))
 
         if result.get("genericEquivalent"):
@@ -751,8 +906,15 @@ def _citations_from_retrieval(retrieved_context: list[dict[str, Any]]) -> list[d
 def _fallback_answer(plan_history: list[dict[str, Any]], tool_results: list[dict[str, Any]]) -> str:
     for plan in reversed(plan_history):
         clarification = plan.get("clarification")
-        if isinstance(clarification, dict) and clarification.get("needed") and clarification.get("question"):
+        if (
+            isinstance(clarification, dict)
+            and clarification.get("needed")
+            and clarification.get("question")
+        ):
             return str(clarification["question"])
     if tool_results:
         return "I found formulary information and need one more detail to finish the answer."
-    return "I can help with drug formulary coverage. Please share the plan type, drug, plan, and year you want to check."
+    return (
+        "I can help with drug formulary coverage. Please share the plan type, drug, "
+        "plan, and year you want to check."
+    )

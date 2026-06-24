@@ -31,13 +31,13 @@ import logging
 import time
 import uuid
 from functools import lru_cache
-from typing import Any, Type
+from typing import Any
 
 import requests
+from langchain_core.tools import BaseTool
+from pydantic import BaseModel, ConfigDict, Field, create_model
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from pydantic import BaseModel, Field, create_model
-from langchain_core.tools import BaseTool
 
 from app.config import get_settings
 
@@ -48,13 +48,19 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_DEFAULT_TIMEOUT      = 20   # seconds
-_DEFAULT_MAX_RETRIES  = 3
 _RETRY_BACKOFF_FACTOR = 0.5
-_RETRY_STATUS_CODES   = (429, 500, 502, 503, 504)
+_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 _MCP_TOOLS_LIST_PATH = "/tools/list"
 _MCP_TOOLS_CALL_PATH = "/tools/call"
+_JSON_TYPE_MAP: dict[str, type] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
 
 # MCP Server URLs:
 #   Direct : http://bclrsalappd1003:8080/prime-drug-rest-api/mcp
@@ -70,22 +76,37 @@ class _GenericArgs(BaseModel):
 
 
 def _json_type_to_python(json_type: str) -> type:
-    return {"string": str, "integer": int, "number": float,
-            "boolean": bool, "array": list, "object": dict}.get(json_type, str)
+    return _JSON_TYPE_MAP.get(json_type, str)
 
 
-def _make_args_model(tool_name: str, input_schema: dict) -> Type[BaseModel]:
-    props    = input_schema.get("properties", {})
+def _make_args_model(tool_name: str, input_schema: dict[str, Any]) -> type[BaseModel]:
+    props = input_schema.get("properties", {})
     required = input_schema.get("required", [])
     fields: dict[str, Any] = {}
     for prop, schema in props.items():
+        if not isinstance(schema, dict):
+            continue
         py_type = _json_type_to_python(schema.get("type", "string"))
-        desc    = schema.get("description", prop)
+        description = schema.get("description", prop)
         if prop in required:
-            fields[prop] = (py_type, Field(..., description=desc))
+            fields[prop] = (py_type, Field(..., description=description))
         else:
-            fields[prop] = (py_type | None, Field(default=schema.get("default"), description=desc))
-    return create_model(f"{tool_name.title().replace('_','')}Args", **fields) if fields else _GenericArgs
+            fields[prop] = (
+                py_type | None,
+                Field(default=schema.get("default"), description=description),
+            )
+    model_name = f"{tool_name.title().replace('_', '')}Args"
+    return create_model(model_name, **fields) if fields else _GenericArgs
+
+
+def _tools_from_discovery_body(body: Any) -> list[dict[str, Any]]:
+    if isinstance(body, dict):
+        tools = body.get("tools", [])
+    elif isinstance(body, list):
+        tools = body
+    else:
+        tools = []
+    return [tool for tool in tools if isinstance(tool, dict)]
 
 
 class MCPLangChainTool(BaseTool):
@@ -93,17 +114,16 @@ class MCPLangChainTool(BaseTool):
 
     name: str
     description: str
-    args_schema: Type[BaseModel] = _GenericArgs
+    args_schema: type[BaseModel] = _GenericArgs
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    def __init__(self, *, client: "MCPClient", tool_def: dict, **kwargs):
+    def __init__(self, *, client: "MCPClient", tool_def: dict[str, Any], **kwargs: Any):
         schema = tool_def.get("inputSchema") or tool_def.get("input_schema") or {}
         super().__init__(
-            name        = tool_def["name"],
-            description = tool_def.get("description", tool_def["name"]),
-            args_schema = _make_args_model(tool_def["name"], schema),
+            name=tool_def["name"],
+            description=tool_def.get("description", tool_def["name"]),
+            args_schema=_make_args_model(tool_def["name"], schema),
             **kwargs,
         )
         object.__setattr__(self, "_mcp_client", client)
@@ -145,9 +165,10 @@ class MCPClient:
         self._timeout      = settings.mcp_request_timeout
         self._use_kong     = settings.use_kong
         self._kong_api_key = settings.kong_api_key
+        self._kong_api_key_header = settings.kong_api_key_header
 
         self._session = self._build_session(settings.mcp_max_retries)
-        self._tool_defs:      list[dict]                  = []
+        self._tool_defs: list[dict[str, Any]] = []
         self._lc_tools_cache: list[MCPLangChainTool] | None = None
 
         logger.info(
@@ -159,15 +180,16 @@ class MCPClient:
     # Tool discovery
     # ------------------------------------------------------------------
 
-    def discover_tools(self, force: bool = False) -> list[dict]:
+    def discover_tools(self, force: bool = False) -> list[dict[str, Any]]:
         """Fetch /tools/list from the MCP server and cache the definitions."""
         if self._tool_defs and not force:
             return self._tool_defs
 
-        url     = f"{self._base_url}{_MCP_TOOLS_LIST_PATH}"
-        cid     = str(uuid.uuid4())
+        url = f"{self._base_url}{_MCP_TOOLS_LIST_PATH}"
+        cid = str(uuid.uuid4())
         headers = self._build_headers(cid)
         logger.info("[mcp_client] discovering tools from %s  cid=%s", url, cid)
+
         try:
             resp = self._session.get(url, headers=headers, timeout=self._timeout)
             resp.raise_for_status()
@@ -175,12 +197,14 @@ class MCPClient:
         except Exception as exc:
             raise MCPNetworkError(f"Failed to discover MCP tools from {url}: {exc}") from exc
 
-        tools = body.get("tools", body if isinstance(body, list) else [])
-        self._tool_defs      = tools
+        self._tool_defs = _tools_from_discovery_body(body)
         self._lc_tools_cache = None
-        logger.info("[mcp_client] discovered %d tool(s): %s",
-                    len(tools), [t.get("name") for t in tools])
-        return tools
+        logger.info(
+            "[mcp_client] discovered %d tool(s): %s",
+            len(self._tool_defs),
+            [tool.get("name") for tool in self._tool_defs],
+        )
+        return self._tool_defs
 
     def langchain_tools(self) -> list[MCPLangChainTool]:
         """Return all MCP tools as LangChain BaseTool instances (cached)."""
@@ -189,14 +213,17 @@ class MCPClient:
         self._lc_tools_cache = [
             MCPLangChainTool(client=self, tool_def=td) for td in self.discover_tools()
         ]
-        logger.info("[mcp_client] built %d LangChain tool(s): %s",
-                    len(self._lc_tools_cache), [t.name for t in self._lc_tools_cache])
+        logger.info(
+            "[mcp_client] built %d LangChain tool(s): %s",
+            len(self._lc_tools_cache),
+            [tool.name for tool in self._lc_tools_cache],
+        )
         return self._lc_tools_cache
 
     def tool_names(self) -> list[str]:
         return [t.get("name", "") for t in self.discover_tools()]
 
-    def tool_definitions(self) -> list[dict]:
+    def tool_definitions(self) -> list[dict[str, Any]]:
         return self.discover_tools()
 
     # ------------------------------------------------------------------
@@ -225,8 +252,8 @@ class MCPClient:
         Raises:
             MCPToolError, MCPNetworkError, MCPParseError
         """
-        cid     = correlation_id or str(uuid.uuid4())
-        url     = f"{self._base_url}{_MCP_TOOLS_CALL_PATH}"
+        cid = correlation_id or str(uuid.uuid4())
+        url = f"{self._base_url}{_MCP_TOOLS_CALL_PATH}"
         payload = {"name": tool_name, "arguments": arguments}
         headers = self._build_headers(cid)
 
@@ -279,7 +306,7 @@ class MCPClient:
         if self._use_kong and self._kong_api_key:
             # Kong's key-auth plugin reads the ``apikey`` header by default.
             # Override KONG_API_KEY_HEADER in env if your Kong uses a different name.
-            headers[get_settings().kong_api_key_header] = self._kong_api_key
+            headers[self._kong_api_key_header] = self._kong_api_key
             logger.debug("[mcp_client] Kong api key header injected  cid=%s", correlation_id)
         return headers
 
@@ -312,60 +339,92 @@ class MCPClient:
 
         Returns the parsed inner JSON dict.
         """
-        try:
-            envelope: dict = response.json()
-        except Exception as exc:
-            raise MCPParseError(
-                f"Non-JSON response from tool '{tool_name}'  cid={cid}: {exc}"
-            ) from exc
+        envelope = _response_json(tool_name, response, cid)
 
         if envelope.get("isError"):
-            content = envelope.get("content") or [{}]
-            raw_error = content[0].get("text", "Unknown MCP error")
-            if isinstance(raw_error, dict):
-                error_text = raw_error.get("message") or json.dumps(raw_error)
-            else:
-                error_text = str(raw_error)
-                try:
-                    parsed_error = json.loads(error_text)
-                    if isinstance(parsed_error, dict) and parsed_error.get("message"):
-                        error_text = str(parsed_error["message"])
-                except json.JSONDecodeError:
-                    pass
+            error_text = _tool_error_text(envelope)
             logger.error(
                 "[mcp_client] tool error tool=%s  cid=%s  error=%s",
                 tool_name, cid, error_text,
             )
             raise MCPToolError(f"Tool '{tool_name}' returned error: {error_text}")
 
-        content = envelope.get("content") or []
-        if not content:
-            raise MCPParseError(
-                f"Empty content array in MCP response for tool '{tool_name}'  cid={cid}"
-            )
-
-        text_entry = content[0]
-        raw_text   = text_entry.get("text", "")
-        if not raw_text:
-            raise MCPParseError(
-                f"Empty text field in MCP response for tool '{tool_name}'  cid={cid}"
-            )
-
-        if isinstance(raw_text, dict):
-            result = raw_text
-        else:
-            try:
-                result: dict[str, Any] = json.loads(raw_text)
-            except json.JSONDecodeError as exc:
-                raise MCPParseError(
-                    f"Could not parse JSON from tool '{tool_name}' response  cid={cid}: {exc}"
-                ) from exc
+        result = _parse_tool_result(tool_name, envelope, cid)
 
         logger.debug(
             "[mcp_client] parsed result tool=%s  keys=%s  cid=%s",
             tool_name, list(result.keys()), cid,
         )
         return result
+
+
+def _response_json(tool_name: str, response: requests.Response, cid: str) -> dict[str, Any]:
+    try:
+        envelope = response.json()
+    except Exception as exc:
+        raise MCPParseError(
+            f"Non-JSON response from tool '{tool_name}'  cid={cid}: {exc}"
+        ) from exc
+
+    if not isinstance(envelope, dict):
+        raise MCPParseError(
+            f"Unexpected MCP response shape for tool '{tool_name}'  cid={cid}"
+        )
+    return envelope
+
+
+def _tool_error_text(envelope: dict[str, Any]) -> str:
+    raw_error = _first_content_text(envelope, default="Unknown MCP error")
+    if isinstance(raw_error, dict):
+        return str(raw_error.get("message") or json.dumps(raw_error))
+
+    error_text = str(raw_error)
+    try:
+        parsed_error = json.loads(error_text)
+    except json.JSONDecodeError:
+        return error_text
+
+    if isinstance(parsed_error, dict) and parsed_error.get("message"):
+        return str(parsed_error["message"])
+    return error_text
+
+
+def _parse_tool_result(
+    tool_name: str,
+    envelope: dict[str, Any],
+    cid: str,
+) -> dict[str, Any]:
+    raw_text = _first_content_text(envelope)
+    if not raw_text:
+        raise MCPParseError(
+            f"Empty text field in MCP response for tool '{tool_name}'  cid={cid}"
+        )
+
+    if isinstance(raw_text, dict):
+        return raw_text
+
+    try:
+        result = json.loads(str(raw_text))
+    except json.JSONDecodeError as exc:
+        raise MCPParseError(
+            f"Could not parse JSON from tool '{tool_name}' response  cid={cid}: {exc}"
+        ) from exc
+
+    if not isinstance(result, dict):
+        raise MCPParseError(
+            f"Parsed non-object JSON from tool '{tool_name}' response  cid={cid}"
+        )
+    return result
+
+
+def _first_content_text(envelope: dict[str, Any], *, default: Any = "") -> Any:
+    content = envelope.get("content") or []
+    if not content:
+        return default
+    first_entry = content[0]
+    if not isinstance(first_entry, dict):
+        return default
+    return first_entry.get("text", default)
 
 
 # ---------------------------------------------------------------------------

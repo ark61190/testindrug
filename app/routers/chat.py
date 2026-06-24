@@ -13,11 +13,10 @@ Client echoes session_context on every POST so state survives server restarts.
 
 import logging
 import uuid
-import traceback
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.agent.orchestrator import AgentOrchestrator, AgentTurnRequest
 
@@ -31,13 +30,6 @@ PLAN_TYPE_OPTIONS = [
     {"label": "Medicare / Over-65 (O65)", "value": "O65"},
 ]
 
-# ── All keys persisted in the server-side session store ──────────────────────
-_SESSION_KEYS = (
-    "serviceType", "drugId", "drugName", "planCode", "planDescription",
-    "year", "pharmacyNpi", "genericEquivalent", "brandEquivalent",
-    "lastCoverageDisplay",
-)
-
 # ── In-memory session store  {session_id: full_session_dict} ─────────────────
 _sessions: dict[str, dict[str, Any]] = {}
 
@@ -50,7 +42,7 @@ class SimpleRequest(BaseModel):
     message: str
     # UI echoes back session_context from the last response so server state
     # can be restored after a restart without losing conversation context.
-    session_context: dict[str, Any] = {}
+    session_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class SimpleResponse(BaseModel):
@@ -58,9 +50,9 @@ class SimpleResponse(BaseModel):
     options: list[dict[str, Any]]
     step: str
     session_id: str
-    session_context: dict[str, Any] = {}
-    tools_called: list[dict[str, Any]] = []
-    errors: list[str] = []
+    session_context: dict[str, Any] = Field(default_factory=dict)
+    tools_called: list[dict[str, Any]] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
 
 
 # ── Session helpers ───────────────────────────────────────────────────────────
@@ -102,10 +94,13 @@ def _persist_state(session: dict[str, Any], final_state: dict[str, Any]) -> None
     selected_calls = final_state.get("selected_tool_calls")
     if isinstance(selected_calls, list) and selected_calls:
         session["lastToolNames"] = [
-            call.get("tool") for call in selected_calls if isinstance(call, dict) and call.get("tool")
+            call.get("tool")
+            for call in selected_calls
+            if isinstance(call, dict) and call.get("tool")
         ][-8:]
     if final_state.get("ui_state"):
         session["ui_state"] = final_state["ui_state"]
+
 
 def _build_initial_state(message: str, session: dict[str, Any]) -> dict[str, Any]:
     """Construct the initial agentic state from the server-side session."""
@@ -127,11 +122,42 @@ def _build_initial_state(message: str, session: dict[str, Any]) -> dict[str, Any
 
 
 def _ui_step(final_state: dict[str, Any]) -> str:
-    return str(final_state.get("ui_state") or final_state.get("conversation_step") or AGENTIC_UI_STATE)
+    return str(
+        final_state.get("ui_state")
+        or final_state.get("conversation_step")
+        or AGENTIC_UI_STATE
+    )
+
 
 def _session_ctx_for_client(session: dict[str, Any]) -> dict[str, Any]:
     """Return a flat dict the client should echo back on the next request."""
     return dict(session)
+
+
+def _append_history(session_id: str, role: str, content: str) -> None:
+    _history.setdefault(session_id, []).append({"role": role, "content": content})
+
+
+def _run_agent_turn(message: str, session_id: str, session: dict[str, Any]) -> dict[str, Any]:
+    initial_state = _build_initial_state(message, session)
+    return AgentOrchestrator().handle_turn(
+        AgentTurnRequest(
+            message=message,
+            initial_state=initial_state,
+            session_id=session_id,
+        )
+    ).final_state
+
+
+def _tool_summary(final_state: dict[str, Any]) -> list[dict[str, Any]]:
+    tool_results = final_state.get("tool_results", [])
+    if not isinstance(tool_results, list):
+        return []
+    return [
+        {"tool": result.get("tool"), "success": result.get("success"), "error": result.get("error")}
+        for result in tool_results
+        if isinstance(result, dict)
+    ]
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -145,7 +171,7 @@ def chat_start(x_session_id: str | None = Header(None)) -> SimpleResponse:
         "👋 Welcome! I can help you look up drug coverage.\n\n"
         "First, **what type of plan do you have?**"
     )
-    _history[session_id].append({"role": "assistant", "content": reply})
+    _append_history(session_id, "assistant", reply)
     return SimpleResponse(
         reply=reply,
         options=PLAN_TYPE_OPTIONS,
@@ -158,20 +184,12 @@ def chat_start(x_session_id: str | None = Header(None)) -> SimpleResponse:
 @router.post(BASE, summary="Send a message to the formulary AI agent")
 def chat(body: SimpleRequest, x_session_id: str | None = Header(None)) -> SimpleResponse:
     session_id, session = _get_or_create_session(x_session_id, seed_ctx=body.session_context)
-    _history.setdefault(session_id, [])
-    _history[session_id].append({"role": "user", "content": body.message})
+    _append_history(session_id, "user", body.message)
 
     try:
-        initial_state = _build_initial_state(body.message, session)
-        final_state = AgentOrchestrator().handle_turn(
-            AgentTurnRequest(
-                message=body.message,
-                initial_state=initial_state,
-                session_id=session_id,
-            )
-        ).final_state
+        final_state = _run_agent_turn(body.message, session_id, session)
     except Exception as exc:
-        logger.error("Workflow error: %s\n%s", exc, traceback.format_exc())
+        logger.exception("Workflow error")
         raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
 
     # Persist updated state into server-side session
@@ -179,22 +197,15 @@ def chat(body: SimpleRequest, x_session_id: str | None = Header(None)) -> Simple
     _sessions[session_id] = session
 
     reply = final_state.get("answer") or "(No response)"
-    _history[session_id].append({"role": "assistant", "content": reply})
-
-    options       = final_state.get("response_options") or []
-    tool_results  = final_state.get("tool_results", [])
-    tools_summary = [
-        {"tool": r.get("tool"), "success": r.get("success"), "error": r.get("error")}
-        for r in tool_results
-    ]
+    _append_history(session_id, "assistant", reply)
 
     return SimpleResponse(
         reply=reply,
-        options=options,
+        options=final_state.get("response_options") or [],
         step=_ui_step(final_state),
         session_id=session_id,
         session_context=_session_ctx_for_client(session),
-        tools_called=tools_summary,
+        tools_called=_tool_summary(final_state),
         errors=final_state.get("tool_errors", []),
     )
 

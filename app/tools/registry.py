@@ -55,6 +55,7 @@ class ToolRegistry:
     _instance: "ToolRegistry | None" = None
     _lc_tools: dict[str, MCPLangChainTool] = {}
     _tool_defs: list[dict[str, Any]] = []
+    _tool_defs_by_name: dict[str, dict[str, Any]] = {}
     _degraded: bool = False
     _last_discovered_at: float | None = None
 
@@ -63,6 +64,7 @@ class ToolRegistry:
             cls._instance = super().__new__(cls)
             cls._instance._lc_tools = {}
             cls._instance._tool_defs = []
+            cls._instance._tool_defs_by_name = {}
             cls._instance._degraded = False
             cls._instance._last_discovered_at = None
         return cls._instance
@@ -78,7 +80,7 @@ class ToolRegistry:
 
         try:
             client = get_mcp_client()
-            self._tool_defs = _enhance_tool_definitions(client.tool_definitions())
+            self._set_tool_definitions(_enhance_tool_definitions(client.tool_definitions()))
             self._lc_tools = {
                 tool_def["name"]: MCPLangChainTool(client=client, tool_def=tool_def)
                 for tool_def in self._tool_defs
@@ -94,7 +96,7 @@ class ToolRegistry:
             settings = get_settings()
             if settings.mcp_discovery_required:
                 raise
-            self._tool_defs = _enhance_tool_definitions(_fallback_tool_definitions())
+            self._set_tool_definitions(_enhance_tool_definitions(_fallback_tool_definitions()))
             self._lc_tools = {}
             self._degraded = True
             self._last_discovered_at = time.time()
@@ -102,6 +104,14 @@ class ToolRegistry:
                 "ToolRegistry using fallback definitions after MCP discovery failure: %s",
                 exc,
             )
+
+    def _set_tool_definitions(self, tool_defs: list[dict[str, Any]]) -> None:
+        self._tool_defs = tool_defs
+        self._tool_defs_by_name = {
+            tool_def.get("name", ""): tool_def
+            for tool_def in tool_defs
+            if tool_def.get("name")
+        }
 
     # ------------------------------------------------------------------
     # Registration (no-op — tools come from MCP server discovery)
@@ -136,6 +146,24 @@ class ToolRegistry:
     def names(self) -> list[str]:
         self._ensure()
         return [t.get("name", "") for t in self._tool_defs]
+
+    def _tool_definition(self, tool_name: str) -> dict[str, Any] | None:
+        tool_def = self._tool_defs_by_name.get(tool_name)
+        if tool_def in self._tool_defs:
+            return tool_def
+
+        # Some tests patch _tool_defs directly; rebuild lazily if that happens.
+        self._tool_defs_by_name = {
+            item.get("name", ""): item
+            for item in self._tool_defs
+            if item.get("name")
+        }
+        return self._tool_defs_by_name.get(tool_name)
+
+    def _input_schema(self, tool_name: str) -> dict[str, Any]:
+        tool_def = self._tool_definition(tool_name) or {}
+        schema = tool_def.get("inputSchema") or tool_def.get("input_schema") or {}
+        return schema if isinstance(schema, dict) else {}
 
     def capabilities(self) -> list[ToolCapability]:
         """Return sanitized capability metadata for DSPy tool planning."""
@@ -223,11 +251,14 @@ class ToolRegistry:
 
     def _normalize_args(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Rename any aliased arg keys to the camelCase names the MCP server expects."""
-        aliases = {**self._ARG_ALIASES.get("*", {}), **self._ARG_ALIASES.get(tool_name, {})}
-        normalized = {}
+        aliases = self._argument_aliases(tool_name)
+        normalized: dict[str, Any] = {}
         for k, v in args.items():
             normalized[aliases.get(k, k)] = v
         return normalized
+
+    def _argument_aliases(self, tool_name: str) -> dict[str, str]:
+        return {**self._ARG_ALIASES.get("*", {}), **self._ARG_ALIASES.get(tool_name, {})}
 
     def prepare_arguments(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Normalize, coerce, and validate arguments against the MCP input schema."""
@@ -244,14 +275,14 @@ class ToolRegistry:
 
     def _execute_prepared(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         logger.info("Executing tool: %s  args=%s", name, args)
-        if name not in self.names():
+        if self._tool_definition(name) is None:
             raise KeyError(f"Unknown tool: '{name}'.")
         if self._degraded:
             return self._execute_fallback(name, args)
         try:
             result = get_mcp_client().call_tool(name, args)
-            logger.debug("Tool %s result keys: %s", name,
-                         list(result.keys()) if isinstance(result, dict) else type(result))
+            result_keys = list(result.keys()) if isinstance(result, dict) else type(result)
+            logger.debug("Tool %s result keys: %s", name, result_keys)
             return result
         except KeyError:
             raise KeyError(f"Unknown tool: '{name}'.")
@@ -272,41 +303,54 @@ class ToolRegistry:
         max_concurrency: int = 4,
     ) -> list[dict[str, Any]]:
         """Execute independent tool calls in parallel with per-call result envelopes."""
+        if not calls:
+            return []
 
-        def _run(call: dict[str, Any]) -> dict[str, Any]:
-            tool_name = call.get("tool", "")
-            tool_args = call.get("args", {})
-            try:
-                prepared_args = self.prepare_arguments(tool_name, tool_args)
-                result = self._execute_prepared(tool_name, prepared_args)
-                return {"tool": tool_name, "args": prepared_args, "result": result, "success": True}
-            except Exception as exc:
-                return {
-                    "tool": tool_name,
-                    "args": tool_args,
-                    "result": {},
-                    "success": False,
-                    "error": str(exc),
-                }
+        worker_count = min(max(1, max_concurrency), len(calls))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+            return list(executor.map(self._invoke_one, calls))
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_concurrency) as executor:
-            return list(executor.map(_run, calls))
+    def _invoke_one(self, call: dict[str, Any]) -> dict[str, Any]:
+        tool_name = str(call.get("tool", ""))
+        tool_args = call.get("args", {}) if isinstance(call.get("args"), dict) else {}
+        try:
+            prepared_args = self.prepare_arguments(tool_name, tool_args)
+            result = self._execute_prepared(tool_name, prepared_args)
+            return {
+                "tool": tool_name,
+                "args": prepared_args,
+                "result": result,
+                "success": True,
+            }
+        except Exception as exc:
+            return {
+                "tool": tool_name,
+                "args": tool_args,
+                "result": {},
+                "success": False,
+                "error": str(exc),
+            }
 
     def _validate_args(self, tool_name: str, args: dict[str, Any]) -> None:
-        tool_def = next((t for t in self._tool_defs if t.get("name") == tool_name), None)
-        if not tool_def:
+        schema = self._input_schema(tool_name)
+        if not schema:
             return
-        schema = tool_def.get("inputSchema") or tool_def.get("input_schema") or {}
-        missing = [key for key in schema.get("required", []) if args.get(key) in (None, "")]
+        missing = [
+            key
+            for key in schema.get("required", [])
+            if args.get(key) in (None, "")
+        ]
         missing.extend(_missing_conditional_required(schema, args))
         if missing:
             unique_missing = list(dict.fromkeys(missing))
-            raise ValueError(f"Missing required argument(s) for '{tool_name}': {', '.join(unique_missing)}")
+            raise ValueError(
+                f"Missing required argument(s) for '{tool_name}': "
+                f"{', '.join(unique_missing)}"
+            )
         _validate_schema_values(tool_name, schema, args)
 
     def _coerce_schema_types(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
-        tool_def = next((t for t in self._tool_defs if t.get("name") == tool_name), None)
-        schema = (tool_def or {}).get("inputSchema") or (tool_def or {}).get("input_schema") or {}
+        schema = self._input_schema(tool_name)
         properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
         coerced = dict(args)
 
@@ -501,15 +545,18 @@ def _validate_schema_values(tool_name: str, schema: dict[str, Any], args: dict[s
         json_type = rule.get("type")
         if json_type == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
             raise ValueError(f"Argument '{key}' for '{tool_name}' must be an integer.")
-        if json_type == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
+        if json_type == "number" and (
+            isinstance(value, bool) or not isinstance(value, (int, float))
+        ):
             raise ValueError(f"Argument '{key}' for '{tool_name}' must be a number.")
         if json_type == "string" and not isinstance(value, str):
             raise ValueError(f"Argument '{key}' for '{tool_name}' must be a string.")
 
         enum_values = rule.get("enum")
         if enum_values and value not in enum_values:
+            allowed_values = ", ".join(map(str, enum_values))
             raise ValueError(
-                f"Argument '{key}' for '{tool_name}' must be one of: {', '.join(map(str, enum_values))}."
+                f"Argument '{key}' for '{tool_name}' must be one of: {allowed_values}."
             )
 
         if "minimum" in rule and isinstance(value, (int, float)) and value < rule["minimum"]:
@@ -520,9 +567,14 @@ def _validate_schema_values(tool_name: str, schema: dict[str, Any], args: dict[s
             raise ValueError(
                 f"Argument '{key}' for '{tool_name}' must be <= {rule['maximum']}."
             )
-        if "minLength" in rule and isinstance(value, str) and len(value) < rule["minLength"]:
+        if (
+            "minLength" in rule
+            and isinstance(value, str)
+            and len(value) < rule["minLength"]
+        ):
             raise ValueError(
-                f"Argument '{key}' for '{tool_name}' must be at least {rule['minLength']} characters."
+                f"Argument '{key}' for '{tool_name}' must be at least "
+                f"{rule['minLength']} characters."
             )
 
         pattern = rule.get("pattern")
@@ -542,15 +594,7 @@ def _merge_tool_override(tool_def: dict[str, Any]) -> dict[str, Any]:
     name = enriched.get("name", "")
     override = _TOOL_METADATA_OVERRIDES.get(name)
     if not override:
-        enriched.setdefault(
-            "x-agent-contract",
-            {
-                "version": AGENT_CONTRACT_VERSION,
-                "resultField": "agent",
-                "optionField": "responseOptions",
-                "contextUpdateField": "agent.contextUpdates",
-            },
-        )
+        enriched.setdefault("x-agent-contract", _default_agent_contract())
         return enriched
 
     if override.get("description"):
@@ -562,16 +606,17 @@ def _merge_tool_override(tool_def: dict[str, Any]) -> dict[str, Any]:
     for key in ("outputSchema", "examples", "x-agent-hints", "x-display", "x-agent-contract"):
         if key in override:
             enriched[key] = deepcopy(override[key])
-    enriched.setdefault(
-        "x-agent-contract",
-        {
-            "version": AGENT_CONTRACT_VERSION,
-            "resultField": "agent",
-            "optionField": "responseOptions",
-            "contextUpdateField": "agent.contextUpdates",
-        },
-    )
+    enriched.setdefault("x-agent-contract", _default_agent_contract())
     return enriched
+
+
+def _default_agent_contract() -> dict[str, str]:
+    return {
+        "version": AGENT_CONTRACT_VERSION,
+        "resultField": "agent",
+        "optionField": "responseOptions",
+        "contextUpdateField": "agent.contextUpdates",
+    }
 
 
 _SERVICE_TYPE_SCHEMA = {
