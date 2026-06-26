@@ -67,6 +67,45 @@ public class DrugFormularyMCPServer {
     }
 
     // ======================================================================
+    //  MCP PROTOCOL — JSON-RPC entrypoint
+    // ======================================================================
+
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE,
+                 produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, Object> jsonRpc(@RequestBody Map<String, Object> request) {
+        Object id = request.get("id");
+        String method = stringValue(request.get("method"));
+
+        try {
+            Object result = switch (method) {
+                case "initialize" -> Map.of(
+                        "protocolVersion", "2024-11-05",
+                        "serverInfo", Map.of(
+                                "name", "prime-drug-formulary-mcp",
+                                "version", "1.0.0"
+                        ),
+                        "capabilities", Map.of(
+                                "tools", Map.of("listChanged", false)
+                        )
+                );
+                case "ping" -> Collections.emptyMap();
+                case "notifications/initialized" -> Collections.emptyMap();
+                case "tools/list" -> listTools();
+                case "tools/call" -> callToolEnvelope(asMap(request.get("params")));
+                default -> throw new NoSuchElementException("Unsupported MCP method: " + method);
+            };
+            return jsonRpcResult(id, result);
+        } catch (NoSuchElementException e) {
+            return jsonRpcError(id, -32601, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return jsonRpcError(id, -32602, e.getMessage());
+        } catch (Exception e) {
+            log.error("MCP JSON-RPC error method={}: {}", method, e.getMessage(), e);
+            return jsonRpcError(id, -32603, e.getMessage());
+        }
+    }
+
+    // ======================================================================
     //  MCP PROTOCOL — tools/list
     // ======================================================================
 
@@ -205,12 +244,15 @@ public class DrugFormularyMCPServer {
                  consumes = MediaType.APPLICATION_JSON_VALUE,
                  produces = MediaType.APPLICATION_JSON_VALUE)
     public Map<String, Object> callTool(@RequestBody Map<String, Object> request) {
+        return callToolEnvelope(request);
+    }
 
-        String toolName = (String) request.get("name");
+    private Map<String, Object> callToolEnvelope(Map<String, Object> request) {
 
-        @SuppressWarnings("unchecked")
-        Map<String, Object> args = request.containsKey("arguments")
-                ? (Map<String, Object>) request.get("arguments")
+        String toolName = request == null ? "" : stringValue(request.get("name"));
+
+        Map<String, Object> args = request != null && request.containsKey("arguments")
+                ? asMap(request.get("arguments"))
                 : Collections.emptyMap();
 
         log.debug("MCP tool call: name={} args={}", toolName, args);
@@ -1256,6 +1298,25 @@ public class DrugFormularyMCPServer {
                 ))
             );
         }
+    }
+
+    private Map<String, Object> jsonRpcResult(Object id, Object result) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("jsonrpc", "2.0");
+        response.put("id", id);
+        response.put("result", result);
+        return response;
+    }
+
+    private Map<String, Object> jsonRpcError(Object id, int code, String message) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("jsonrpc", "2.0");
+        response.put("id", id);
+        response.put("error", Map.of(
+                "code", code,
+                "message", message == null || message.isBlank() ? "MCP request failed." : message
+        ));
+        return response;
     }
 
     private String require(Map<String, Object> args, String key) {

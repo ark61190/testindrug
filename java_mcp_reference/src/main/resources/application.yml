@@ -1,0 +1,17 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /prime-drug-rest-api
+
+spring:
+  application:
+    name: prime-drug-formulary-mcp
+
+druglookup:
+  o65-default-pharmacy-npi: ${O65_DEFAULT_PHARMACY_NPI:0000000000}
+  u65-fallback-pharmacy-npi: ${U65_FALLBACK_PHARMACY_NPI:}
+
+logging:
+  level:
+    org.bcbsal.druglookup.mcp: INFO
+

@@ -60,11 +60,12 @@ def test_session_state_helpers_do_not_encode_chat_ui_flow():
 
 
 def test_java_mcp_reference_does_not_truncate_agent_options():
-    java_file = Path("java_mcp_reference/A2E1546E-F832-49D7-BE7E-A2E5A786F7DEDrugFormularyMCPServer.java")
+    java_file = Path(
+        "java_mcp_reference/src/main/java/org/bcbsal/druglookup/mcp/DrugFormularyMCPServer.java"
+    )
     source = java_file.read_text()
 
     assert "MAX_AGENT_OPTIONS" not in source
     assert ".limit(MAX_AGENT_OPTIONS)" not in source
     assert "RequestMethod.GET" in source
     assert "RequestMethod.POST" in source
-

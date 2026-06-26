@@ -11,6 +11,17 @@ Java chat workflow behavior.
 
 Key MCP improvements in `DrugFormularyMCPServer.java`:
 
+- The files now live under a normal Spring source tree:
+  `src/main/java/org/bcbsal/druglookup/...`.
+- `DrugFormularyMcpApplication.java` provides a runnable Spring Boot entrypoint
+  when this source is used inside the Java druglookup service/module.
+- `application.yml` sets `server.servlet.context-path=/prime-drug-rest-api`,
+  so the Python agent can use:
+  `MCP_BASE_URL=http://localhost:8080/prime-drug-rest-api/mcp`.
+- The server exposes a JSON-RPC MCP-style entrypoint at `POST /mcp` for
+  `initialize`, `ping`, `tools/list`, and `tools/call`.
+- The server also keeps REST-compatible endpoints used by the Python client:
+  `GET|POST /mcp/tools/list` and `POST /mcp/tools/call`.
 - Tool descriptions are capability-first instead of step-machine instructions.
 - `/mcp/tools/list` includes `outputSchema`, `examples`, `x-agent-hints`, and
   `x-display` metadata for LLM/DSPy planning and response rendering.
@@ -29,3 +40,37 @@ Key MCP improvements in `DrugFormularyMCPServer.java`:
 
 The Python agent mirrors these expectations through the framework MCP boundary
 and compatibility registry in `app/tools/registry.py`.
+
+## Running In The Java Service
+
+This reference controller depends on the real Java service beans:
+
+- `DrugGroupsRepo`
+- `DrugCoveragesRepo`
+- `DrugPricingRepo`
+- `PlansInfoService`
+- `PharmacyService`
+
+To run it as the real MCP server, copy or keep the `src/main/java` and
+`src/main/resources` files in the Java druglookup Spring Boot service where
+those beans already exist, then start Spring Boot normally:
+
+```bash
+mvn spring-boot:run
+```
+
+Smoke checks:
+
+```bash
+curl http://localhost:8080/prime-drug-rest-api/mcp/health
+curl http://localhost:8080/prime-drug-rest-api/mcp/tools/list
+curl -X POST http://localhost:8080/prime-drug-rest-api/mcp/tools/call \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"start_session","arguments":{"serviceType":"U65"}}'
+```
+
+Python agent config:
+
+```bash
+MCP_BASE_URL=http://localhost:8080/prime-drug-rest-api/mcp
+```
