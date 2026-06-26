@@ -38,7 +38,6 @@ public class DrugFormularyMCPServer {
     private static final String SERVICE_TYPE_U65 = "U65";
     private static final String SERVICE_TYPE_O65 = "O65";
     private static final String AGENT_CONTRACT_VERSION = "formulary-agent-result-v2";
-    private static final int MAX_AGENT_OPTIONS = 12;
 
     @Value("${druglookup.o65-default-pharmacy-npi:0000000000}")
     private String o65DefaultPharmacyNpi = "0000000000";
@@ -71,7 +70,10 @@ public class DrugFormularyMCPServer {
     //  MCP PROTOCOL — tools/list
     // ======================================================================
 
-    @PostMapping(value = "/tools/list", produces = MediaType.APPLICATION_JSON_VALUE)
+    @RequestMapping(
+            value = "/tools/list",
+            method = {RequestMethod.GET, RequestMethod.POST},
+            produces = MediaType.APPLICATION_JSON_VALUE)
     public Map<String, Object> listTools() {
         return Map.of("tools", List.of(
 
@@ -357,7 +359,6 @@ public class DrugFormularyMCPServer {
         }
 
         List<Map<String, Object>> options = drugs.stream()
-                .limit(MAX_AGENT_OPTIONS)
                 .map(d -> option(
                         String.valueOf(d.get("drugDescription")),
                         String.valueOf(d.get("drugId")),
@@ -455,7 +456,6 @@ public class DrugFormularyMCPServer {
         }
 
         List<Map<String, Object>> options = planList.stream()
-                .limit(MAX_AGENT_OPTIONS)
                 .map(p -> option(
                         String.valueOf(p.get("planDescription")) + " (" + p.get("planCode") + ")",
                         String.valueOf(p.get("planCode")),
@@ -627,7 +627,6 @@ public class DrugFormularyMCPServer {
         }
 
         List<Map<String, Object>> options = pharmacyList.stream()
-                .limit(MAX_AGENT_OPTIONS)
                 .map(p -> option(
                         String.valueOf(p.get("name")) + " - " + p.get("address") + ", " + p.get("city") + ", " + p.get("state"),
                         String.valueOf(p.get("pharmacyNpi")),

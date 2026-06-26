@@ -47,25 +47,31 @@ flowchart TD
 
 ### Current Layers
 
-- UI: `chat_ui/index.html`, static JavaScript and CSS.
-- API/session: `app/main.py`, `service.py` compatibility shim, and `app/routers/chat.py`.
+- UI: `chat_ui/index.html`, plain static JavaScript and CSS for local testing only.
+- API/session: `app/main.py`, `service.py` compatibility shim, `app/routers/chat.py`,
+  and reusable state helpers in `app/framework/session_state.py`.
 - Orchestration: `app/agent/orchestrator.py` and `app/agent/agentic_workflow.py`.
+- Framework: `app/framework/*` for reusable contracts, JSON helpers, MCP boundary,
+  and session-state translation.
+- Formulary domain: `app/domains/formulary/policy.py` for drug/plan/pharmacy
+  context updates, option history, and result compaction.
 - DSPy: `app/dspy_programs/signatures.py`, `app/dspy_programs/modules.py`, and `app/dspy_programs/optimizers.py`.
-- Bedrock: `app/bedrock_client.py` and `app/dspy_bedrock.py`.
+- Bedrock: `app/llm/bedrock.py` and the provider factory under `app/llm/`.
 - MCP tools: `app/mcp_client.py` and `app/tools/registry.py`.
 - Tests: `tests/test_api.py`, `tests/test_full_conversation_simulation.py`, and `tests/test_formulary_chat_scenarios.py`.
 
 ## Existing Flow Details
 
-1. The chat UI starts with `GET /prime-drug-rest-api/druglookup/chat/start`.
+1. The chat UI or parent orchestrator may create a plain session with
+   `GET /prime-drug-rest-api/druglookup/chat/start`.
 2. The user sends `{message, session_context}` to `POST /prime-drug-rest-api/druglookup/chat`.
 3. The API restores or creates an in-memory session keyed by `X-Session-Id`.
 4. The API builds a compact state envelope and calls `AgentOrchestrator.handle_turn()`.
 5. The orchestrator loads memory, retrieves knowledge context, and invokes `DSPyAgenticWorkflow`.
 6. DSPy classifies intent, builds context, selects MCP capabilities from enriched tool metadata, and prepares executable tool calls.
 7. `ToolRegistry.invoke_many()` executes approved MCP calls and returns result envelopes.
-8. DSPy receives prior tool results for additional planning rounds, then `ResponseSynthesizer` generates the final answer and UI metadata.
-9. The API persists the updated session context and returns reply, options, UI state, context, tool summaries, and errors.
+8. DSPy receives prior tool results for additional planning rounds, then `ResponseSynthesizer` generates the final grounded answer and response metadata.
+9. The API persists the updated session context and returns reply, options, state, context, tool summaries, and errors.
 
 ## Strengths
 

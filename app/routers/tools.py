@@ -8,8 +8,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from app.config import get_settings
+from app.framework.mcp import ToolRegistry
 from app.schemas import ToolInvokeRequest
-from app.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Tools"])
@@ -54,4 +54,3 @@ def call_tool(body: ToolInvokeRequest) -> dict[str, Any]:
     except RuntimeError as exc:
         logger.error("Tool execution error: %s", exc)
         return {"tool": body.name, "success": False, "error": str(exc)}
-

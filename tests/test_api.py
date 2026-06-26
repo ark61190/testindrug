@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture(scope="module")
 def client():
-    with patch("app.dspy_bedrock.configure_dspy", return_value=MagicMock()):
+    with patch("app.llm.bedrock.configure_dspy", return_value=MagicMock()):
         from app.main import create_app
         test_app = create_app()
         with TestClient(test_app, raise_server_exceptions=False) as c:

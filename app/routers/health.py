@@ -4,8 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from app.bedrock_client import check_bedrock_health
 from app.config import get_settings
+from app.llm.bedrock import check_bedrock_health
 
 router = APIRouter(tags=["Health"])
 

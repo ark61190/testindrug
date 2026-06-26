@@ -1,7 +1,7 @@
 """
-Chat endpoints — mirrors ChatOrchestratorController API shape exactly.
+Plain chat transport endpoints for the formulary sub-agent.
 
-  GET    /prime-drug-rest-api/druglookup/chat/start  → greeting + U65/O65 buttons
+  GET    /prime-drug-rest-api/druglookup/chat/start  → create a fresh session
   POST   /prime-drug-rest-api/druglookup/chat        → {message, session_context}
                                                      → {reply, options, step, session_context}
   GET    /prime-drug-rest-api/druglookup/chat/history → full conversation history
@@ -19,16 +19,19 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.agent.orchestrator import AgentOrchestrator, AgentTurnRequest
+from app.framework.session_state import (
+    DEFAULT_AGENT_STATE,
+    build_initial_state,
+    persist_final_state,
+    session_context_for_client,
+    tool_summary,
+    ui_step,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Chat"])
 
 BASE = "/prime-drug-rest-api/druglookup/chat"
-AGENTIC_UI_STATE = "AGENTIC"
-PLAN_TYPE_OPTIONS = [
-    {"label": "Individual / Under-65 (U65)", "value": "U65"},
-    {"label": "Medicare / Over-65 (O65)", "value": "O65"},
-]
 
 # ── In-memory session store  {session_id: full_session_dict} ─────────────────
 _sessions: dict[str, dict[str, Any]] = {}
@@ -80,58 +83,21 @@ def _get_or_create_session(
 
 
 def _persist_state(session: dict[str, Any], final_state: dict[str, Any]) -> None:
-    """Write all tracked fields from final_state back into the session store."""
-    ctx = final_state.get("session_context", {})
-    if isinstance(ctx, dict):
-        for key, value in ctx.items():
-            if value not in (None, ""):
-                session[key] = value
-    response_options = final_state.get("response_options")
-    if isinstance(response_options, list) and response_options:
-        session["lastResponseOptions"] = response_options
-    elif final_state.get("ui_state") != "SELECTION_REQUIRED":
-        session.pop("lastResponseOptions", None)
-    selected_calls = final_state.get("selected_tool_calls")
-    if isinstance(selected_calls, list) and selected_calls:
-        session["lastToolNames"] = [
-            call.get("tool")
-            for call in selected_calls
-            if isinstance(call, dict) and call.get("tool")
-        ][-8:]
-    if final_state.get("ui_state"):
-        session["ui_state"] = final_state["ui_state"]
+    """Compatibility wrapper around the reusable framework session helper."""
+
+    persist_final_state(session, final_state)
 
 
 def _build_initial_state(message: str, session: dict[str, Any]) -> dict[str, Any]:
-    """Construct the initial agentic state from the server-side session."""
-    ctx: dict[str, Any] = {key: value for key, value in session.items() if key != "ui_state"}
-    return {
-        "messages": [],
-        "question": message,
-        "session_context": ctx,
-        "ui_state": session.get("ui_state", AGENTIC_UI_STATE),
-        "selected_tool_calls": [],
-        "tool_results": [],
-        "tool_errors": [],
-        "answer": "",
-        "suggested_next_steps": "",
-        "response_options": [],
-        "steps_executed": [],
-        "error": None,
-    }
+    return build_initial_state(message, session, agent_state=DEFAULT_AGENT_STATE)
 
 
 def _ui_step(final_state: dict[str, Any]) -> str:
-    return str(
-        final_state.get("ui_state")
-        or final_state.get("conversation_step")
-        or AGENTIC_UI_STATE
-    )
+    return ui_step(final_state)
 
 
 def _session_ctx_for_client(session: dict[str, Any]) -> dict[str, Any]:
-    """Return a flat dict the client should echo back on the next request."""
-    return dict(session)
+    return session_context_for_client(session)
 
 
 def _append_history(session_id: str, role: str, content: str) -> None:
@@ -150,32 +116,22 @@ def _run_agent_turn(message: str, session_id: str, session: dict[str, Any]) -> d
 
 
 def _tool_summary(final_state: dict[str, Any]) -> list[dict[str, Any]]:
-    tool_results = final_state.get("tool_results", [])
-    if not isinstance(tool_results, list):
-        return []
-    return [
-        {"tool": result.get("tool"), "success": result.get("success"), "error": result.get("error")}
-        for result in tool_results
-        if isinstance(result, dict)
-    ]
+    return tool_summary(final_state)
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
 @router.get(BASE + "/start", summary="Start or resume a conversation")
 def chat_start(x_session_id: str | None = Header(None)) -> SimpleResponse:
-    """Return greeting and U65/O65 buttons. Always creates a fresh session."""
-    session_id, _session = _get_or_create_session(None)  # always fresh on /start
+    """Create a fresh plain chat session."""
+    session_id, _session = _get_or_create_session(None)
     _history[session_id] = []
-    reply = (
-        "👋 Welcome! I can help you look up drug coverage.\n\n"
-        "First, **what type of plan do you have?**"
-    )
+    reply = "Drug formulary agent session is ready."
     _append_history(session_id, "assistant", reply)
     return SimpleResponse(
         reply=reply,
-        options=PLAN_TYPE_OPTIONS,
-        step="PLAN_TYPE_SELECTION",
+        options=[],
+        step=DEFAULT_AGENT_STATE,
         session_id=session_id,
         session_context={},
     )

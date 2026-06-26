@@ -268,19 +268,35 @@ class ToolRegistry:
         self._validate_args(tool_name, prepared)
         return prepared
 
-    def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def execute(
+        self,
+        name: str,
+        args: dict[str, Any],
+        *,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
         self._ensure()
         args = self.prepare_arguments(name, args)
-        return self._execute_prepared(name, args)
+        return self._execute_prepared(name, args, correlation_id=correlation_id)
 
-    def _execute_prepared(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    def _execute_prepared(
+        self,
+        name: str,
+        args: dict[str, Any],
+        *,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
         logger.info("Executing tool: %s  args=%s", name, args)
         if self._tool_definition(name) is None:
             raise KeyError(f"Unknown tool: '{name}'.")
         if self._degraded:
             return self._execute_fallback(name, args)
         try:
-            result = get_mcp_client().call_tool(name, args)
+            result = get_mcp_client().call_tool(
+                name,
+                args,
+                correlation_id=correlation_id,
+            )
             result_keys = list(result.keys()) if isinstance(result, dict) else type(result)
             logger.debug("Tool %s result keys: %s", name, result_keys)
             return result
@@ -292,15 +308,22 @@ class ToolRegistry:
             logger.error("Tool %s raised error: %s", name, exc)
             raise RuntimeError(str(exc)) from exc
 
-    def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def invoke(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
         """Preferred invocation method for new orchestration code."""
-        return self.execute(name, arguments)
+        return self.execute(name, arguments, correlation_id=correlation_id)
 
     def invoke_many(
         self,
         calls: list[dict[str, Any]],
         *,
         max_concurrency: int = 4,
+        correlation_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Execute independent tool calls in parallel with per-call result envelopes."""
         if not calls:
@@ -308,14 +331,28 @@ class ToolRegistry:
 
         worker_count = min(max(1, max_concurrency), len(calls))
         with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
-            return list(executor.map(self._invoke_one, calls))
+            return list(
+                executor.map(
+                    lambda call: self._invoke_one(call, correlation_id=correlation_id),
+                    calls,
+                )
+            )
 
-    def _invoke_one(self, call: dict[str, Any]) -> dict[str, Any]:
+    def _invoke_one(
+        self,
+        call: dict[str, Any],
+        *,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
         tool_name = str(call.get("tool", ""))
         tool_args = call.get("args", {}) if isinstance(call.get("args"), dict) else {}
         try:
             prepared_args = self.prepare_arguments(tool_name, tool_args)
-            result = self._execute_prepared(tool_name, prepared_args)
+            result = self._execute_prepared(
+                tool_name,
+                prepared_args,
+                correlation_id=correlation_id,
+            )
             return {
                 "tool": tool_name,
                 "args": prepared_args,

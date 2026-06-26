@@ -123,6 +123,14 @@ app/
   agent/
     orchestrator.py            Central sub-agent turn boundary
     agentic_workflow.py        DSPy plan/execute/respond loop
+  framework/
+    agent_contracts.py         Reusable runtime contracts
+    json_utils.py              Generic JSON parsing helpers
+    mcp.py                     Framework MCP boundary
+    session_state.py           API/session state translation
+  domains/
+    formulary/
+      policy.py                Formulary-specific context/result policy
   dspy_programs/
     signatures.py              Compact DSPy signatures
     modules.py                 Modular DSPy programs
@@ -138,7 +146,7 @@ app/
   observability/
     tracing.py                 Trace context
   routers/
-    chat.py                    UI chat endpoint
+    chat.py                    Plain chat transport endpoint
     structured_chat.py         Structured /chat endpoint
     tools.py                   MCP capability endpoints
     health.py                  Health endpoint
@@ -146,6 +154,9 @@ app/
     registry.py                MCP tool capability registry
 docs/
   architecture-assessment.md
+  enterprise-agent-framework-review.md
+  enterprise-agent-framework-implementation.md
+  adr/
   TECH_GUIDE.md
 tests/
 ```

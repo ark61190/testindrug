@@ -68,6 +68,7 @@ class AgentOrchestrator:
         trace = self.tracer.start_trace(session_id=request.session_id, user_id=request.user_id)
         session_id = request.session_id or trace.trace_id
         initial_state = dict(request.initial_state)
+        initial_state["_correlation_id"] = trace.trace_id
 
         with self.tracer.span(trace, "memory.load"):
             initial_state["memory"] = self._memory_payload(session_id)

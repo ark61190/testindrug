@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
 from app.agent.orchestrator import AgentOrchestrator, AgentTurnRequest
+from app.framework.session_state import build_initial_state
 from app.schemas import ChatRequest, ChatResponse, ToolCallRecord
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ def structured_chat(request: ChatRequest) -> ChatResponse:
     try:
         session_ctx = request.session_context.model_dump(exclude_none=True)
         session_ctx.update(session_ctx.pop("extra", {}))
-        state = _blank_state(request.question, session_ctx)
+        state = build_initial_state(request.question, session_ctx)
         final_state = AgentOrchestrator().handle_turn(
             AgentTurnRequest(
                 message=request.question,
@@ -53,22 +53,3 @@ def structured_chat(request: ChatRequest) -> ChatResponse:
         steps_executed=final_state.get("steps_executed", []),
         errors=final_state.get("tool_errors", []),
     )
-
-
-def _blank_state(question: str, session_context: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "messages": [],
-        "question": question,
-        "session_context": session_context,
-        "ui_state": "AGENTIC",
-        "intent": "",
-        "intent_reasoning": "",
-        "selected_tool_calls": [],
-        "tool_results": [],
-        "tool_errors": [],
-        "answer": "",
-        "suggested_next_steps": "",
-        "response_options": [],
-        "steps_executed": [],
-        "error": None,
-    }

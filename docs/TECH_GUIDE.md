@@ -30,7 +30,9 @@ The default fast path keeps LLM calls for intent classification, MCP tool select
 
 ## AWS Bedrock
 
-AWS Bedrock is the managed LLM provider. The Bedrock runtime client is in `app/bedrock_client.py`. The provider abstraction is in `app/llm/`.
+AWS Bedrock is the managed LLM provider. The Bedrock runtime client, provider
+abstraction, health check, and DSPy LM adapter are centralized in
+`app/llm/bedrock.py`.
 
 Configuration:
 
@@ -188,7 +190,10 @@ If MCP does not return a field, the response should say that the information was
 
 ## Plain Chat UI
 
-The UI in `chat_ui/index.html` is intentionally simple. It sends user messages to the FastAPI backend and displays the generated response and quick-reply options. Final product design is not locked yet.
+The UI in `chat_ui/index.html` is intentionally simple and is not a behavior
+layer. It sends messages to FastAPI and displays agent output. Plan-type
+selection, clarification, tool selection, and response generation belong to
+DSPy, the agent runtime, and MCP capability metadata.
 
 ## Observability
 

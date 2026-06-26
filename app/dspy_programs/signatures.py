@@ -119,7 +119,7 @@ class ToolSelectionSignature(dspy.Signature):
             "done:boolean}. Use only tools from capabilities_json and only arguments supported by inputSchema. "
             "For multiple independent drugs or selected prior options, emit one call per item. "
             "Resolve user selections from session_context.lastResponseOptions and "
-            "session_context.optionHistory.{search_drugs,get_plans,find_pharmacy} when present. "
+            "session_context.optionHistory grouped by source tool when present. "
             "If a prior tool result returned selection_required but the user message clearly identifies one option, "
             "continue with that option instead of asking again."
         )

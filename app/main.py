@@ -12,9 +12,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.dspy_bedrock import configure_dspy
+from app.framework.mcp import ToolRegistry
+from app.llm.bedrock import configure_dspy
 from app.routers import chat, health, structured_chat, tools
-from app.tools.registry import ToolRegistry
 
 load_dotenv()
 
@@ -68,4 +68,3 @@ def _configure_logging() -> None:
 
 
 app = create_app()
-
