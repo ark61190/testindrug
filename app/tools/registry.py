@@ -205,6 +205,9 @@ class ToolRegistry:
         },
         "get_plans": {
             "planType": "serviceType",
+            "plan_name": "planName",
+            "planDescription": "planName",
+            "plan": "planName",
         },
         "check_drug_coverage": {
             "ndc": "drugId",
@@ -418,7 +421,7 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "search_drugs",
-            "description": "Search formulary drugs by name and plan type.",
+            "description": "Search formulary drugs by name and resolved service type.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": False,
@@ -431,15 +434,16 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "get_plans",
-            "description": "List available plans for a service type and year.",
+            "description": "Resolve a plan by plan name and year, or list available plans for a service type and year.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
                     "serviceType": _SERVICE_TYPE_SCHEMA,
+                    "planName": {"type": "string", "minLength": 2},
                     "year": {"type": "string", "pattern": "^20\\d{2}$"},
                 },
-                "required": ["serviceType", "year"],
+                "required": ["year"],
             },
         },
         {
@@ -777,23 +781,33 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         ],
         "x-agent-hints": [
             "For multi-drug requests, call once per drug name.",
-            "If serviceType is unknown, ask for U65 or O65 before searching.",
+            "If serviceType is unknown and session_context.planName or pendingPlanName is present, call get_plans with planName and year first so MCP resolves U65/O65.",
+            "If serviceType is unknown and no plan name is available, ask for the plan name or U65/O65 before searching.",
             "If session_context.pendingDrugNames is present and drugId is absent, call search_drugs once for each pending drug before any coverage call.",
         ],
         "x-display": {"option_source": "result.drugs", "option_label": "drugName + drugDescription", "option_value": "drugId|drugName"},
     },
     "get_plans": {
         "description": (
-            "List plans for a serviceType and plan year. Use when a coverage request needs planCode and the "
-            "session lacks one, or when the user asks to compare or change plans."
+            "Resolve plans by planName and plan year. When the parent orchestrator supplies only a plan name, "
+            "call this once with planName and year; the MCP server determines whether the matching plan is U65 "
+            "or O65 and returns serviceType with planCode. serviceType remains optional for legacy plan-list requests."
         ),
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
-            "required": ["year", "serviceType"],
+            "required": ["year"],
             "properties": {
                 "year": {"type": "string", "pattern": "^20\\d{2}$", "description": "Four-digit plan year."},
-                "serviceType": _SERVICE_TYPE_SCHEMA,
+                "planName": {
+                    "type": "string",
+                    "minLength": 2,
+                    "description": "Human-readable plan name from the parent orchestrator or user, such as Blue Value Gold.",
+                },
+                "serviceType": {
+                    **_SERVICE_TYPE_SCHEMA,
+                    "description": "Optional legacy filter. Omit when the plan name should determine U65 or O65.",
+                },
             },
         },
         "outputSchema": {
@@ -823,9 +837,15 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             },
         },
         "examples": [
+            {"user": "Is Eliquis covered on Blue Advantage Complete?", "call": {"tool": "get_plans", "args": {"year": "2026", "planName": "Blue Advantage Complete"}}},
             {"user": "2026 Medicare plans", "call": {"tool": "get_plans", "args": {"year": "2026", "serviceType": "O65"}}},
         ],
-        "x-agent-hints": ["Use DEFAULT_COVERAGE_YEAR from context when the user does not specify a year."],
+        "x-agent-hints": [
+            "Use DEFAULT_COVERAGE_YEAR from context when the user does not specify a year.",
+            "If session_context.planName or pendingPlanName is present and planCode/serviceType are not resolved, call get_plans once with planName and year before search_drugs.",
+            "Do not call get_plans separately for U65 and O65 to classify a plan name; Java MCP determines the matching serviceType.",
+            "When get_plans returns agent.contextUpdates.planUserConfirmed=true, use the returned planCode and serviceType for downstream search_drugs and check_drug_coverage.",
+        ],
         "x-display": {"option_source": "result.plans", "option_label": "planDescription", "option_value": "planCode|planDescription"},
     },
     "check_drug_coverage": {

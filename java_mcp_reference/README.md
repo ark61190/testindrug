@@ -27,6 +27,8 @@ Key MCP improvements in `DrugFormularyMCPServer.java`:
   `x-display` metadata for LLM/DSPy planning and response rendering.
 - `/mcp/tools/list` supports both GET and POST discovery because the Python
   MCP client uses GET while some MCP clients use POST.
+- `get_plans` accepts `planName` and `year` without `serviceType`; Java MCP
+  resolves the matching plan and returns whether it is U65 or O65.
 - Drug, plan, and pharmacy tools return all selectable `responseOptions`; the
   agent can still compact context for the LLM, but it must retain every option
   in session memory so later user selections such as "option 28" work.

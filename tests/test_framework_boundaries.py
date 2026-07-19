@@ -145,6 +145,60 @@ def test_formulary_policy_searches_single_drug_without_zip_and_blocks_coverage()
     ]
 
 
+def test_formulary_policy_resolves_parent_plan_name_before_drug_search():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="Is Eliquis covered?",
+        session_context={
+            "planName": "Blue Advantage Complete",
+            "year": "2026",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [
+            {"tool": "get_plans", "args": {"serviceType": "U65", "year": "2026"}},
+            {"tool": "get_plans", "args": {"serviceType": "O65", "year": "2026"}},
+            {"tool": "search_drugs", "args": {"name": "eliquis", "serviceType": "O65"}},
+        ],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingPlanName"] == "Blue Advantage Complete"
+    assert session_context["pendingDrugNames"] == ["eliquis"]
+    assert adjusted == [
+        {
+            "tool": "get_plans",
+            "args": {"year": "2026", "planName": "Blue Advantage Complete"},
+        }
+    ]
+
+
+def test_formulary_policy_searches_after_plan_name_resolves_service_type():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="Is Eliquis covered?",
+        session_context={
+            "planName": "Blue Advantage Complete",
+            "planCode": "D122Y59R",
+            "planDescription": "Blue Advantage Complete",
+            "serviceType": "O65",
+            "year": "2026",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "eliquis", "serviceType": "O65"}}
+    ]
+
+
 def test_formulary_policy_searches_multiple_drugs_without_zip():
     policy = FormularyDomainPolicy()
     session_context = policy.prepare_turn_context(

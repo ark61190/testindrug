@@ -34,3 +34,11 @@ def test_java_mcp_server_supports_rest_and_json_rpc_mcp_calls():
     assert "value = \"/tools/list\"" in source
     assert "value = \"/tools/call\"" in source
 
+
+def test_java_get_plans_resolves_plan_name_without_service_type():
+    source = MCP_SERVER.read_text()
+
+    assert '"required", List.of("year")' in source
+    assert '"planName"' in source
+    assert "lookupPlanMaps(year, SERVICE_TYPE_U65)" in source
+    assert "lookupPlanMaps(year, SERVICE_TYPE_O65)" in source

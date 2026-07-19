@@ -5,7 +5,7 @@ Pydantic v2 request / response schemas for all FastAPI endpoints.
 from __future__ import annotations
 
 from typing import Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ToolInvokeRequest(BaseModel):
@@ -19,10 +19,14 @@ class ToolInvokeRequest(BaseModel):
 
 class SessionContext(BaseModel):
     """Caller-supplied session state — grows with each turn."""
+    model_config = ConfigDict(extra="allow")
+
     serviceType: str | None = None
     drugId: str | None = None
     drugName: str | None = None
     planCode: str | None = None
+    planName: str | None = None
+    plan_name: str | None = None
     planDescription: str | None = None
     year: str | None = None
     pharmacyNpi: str | None = None

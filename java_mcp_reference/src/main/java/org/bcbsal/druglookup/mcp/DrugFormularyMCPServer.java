@@ -127,7 +127,7 @@ public class DrugFormularyMCPServer {
             "NEVER say 'I cannot check inventory' â€” this agent checks formulary coverage and pricing.",
             "NEVER invent system status messages ('system is back online', 'temporary issue') â€” if a tool failed, ask for the missing information instead.",
             "NEVER ask 'Would you like me to proceed?' â€” act immediately or ask only for a required missing value.",
-            "NEVER reference a specific plan name unless the user explicitly selected it from get_plans results in this conversation.",
+            "NEVER reference a specific plan name unless the user or parent orchestrator provided it, or the user selected it from get_plans results in this conversation.",
             "NEVER present pricing at a specific pharmacy unless the user explicitly named or selected that pharmacy.",
             "U65 PHARMACY STEP: After search_drugs confirms a drug for a U65 session, if pharmacyNpi is not yet confirmed in session_context, ALWAYS ask the user for their pharmacy ZIP code before attempting coverage. Ask exactly: 'What is the 5-digit ZIP code for the pharmacy where you fill your prescriptions?'",
             "This agent answers formulary coverage questions â€” not medical advice, clinical guidance, or drug interactions.",
@@ -137,7 +137,7 @@ public class DrugFormularyMCPServer {
             "NEVER produce a confirmation question after tool results are available — if check_drug_coverage ran, the answer IS the coverage result.",
             "NEVER split coverage results across multiple turns — report all drug coverage findings in one response.",
             // Fallback answer (previously hardcoded in Python policy.py fallback_answer)
-            "When no tool results are available yet and the user intent is unclear, respond: 'I can help with drug formulary coverage. Please share the drug name, plan type (Individual/U65 or Medicare/O65), and the plan year you want to check.'",
+            "When no tool results are available yet and the user intent is unclear, respond: 'I can help with drug formulary coverage. Please share the drug name, plan name, and the plan year you want to check.'",
             // Multi-drug strength collection — MUST resolve all ambiguous drugs before any coverage call
             "MULTI-DRUG STRENGTH RULE: When the user requests coverage for multiple drugs and search_drugs returns multiple strength/form options for ANY of them, you MUST collect the user's strength/form choice for EVERY ambiguous drug BEFORE calling check_drug_coverage for any drug. Present all ambiguous drug options in a single message grouped by drug name. Do NOT check coverage for already-resolved drugs while waiting for the user to select a strength for another drug — wait until ALL drugs have a confirmed drugId, then emit all coverage calls in one round.",
             // Multi-drug batching — one coverage call per drug, same round, never skip
@@ -250,27 +250,27 @@ public class DrugFormularyMCPServer {
                         )),
 
                 toolDef("get_plans",
-                        "List available plans for a serviceType and plan year. " +
-                                "Use when a coverage request needs a planCode and the session lacks one, " +
-                                "or when the user asks to compare or change plans. " +
-                                "Returns planCode and planDescription values. " +
-                                "Pass planName when the session_context contains plan_name to auto-resolve the plan.",
+                        "Resolve a plan by planName and plan year. " +
+                                "When a parent orchestrator supplies only a plan name, call this once with planName and year; " +
+                                "the MCP server determines whether the matching plan is U65 or O65. " +
+                                "serviceType remains optional for legacy plan-list requests.",
                         Map.of(
                                 "type", "object",
-                                "required", List.of("year", "serviceType"),
+                                "required", List.of("year"),
                                 "additionalProperties", false,
                                 "properties", Map.ofEntries(
                                         Map.entry("year", Map.of(
                                                 "type", "string",
                                                 "pattern", "^20\\d{2}$",
                                                 "description", "Plan year, e.g. '2026'")),
+                                        Map.entry("planName", Map.of(
+                                                "type", "string",
+                                                "minLength", 2,
+                                                "description", "Human-readable plan name from the parent orchestrator or user. Pass this to resolve planCode and serviceType in one call.")),
                                         Map.entry("serviceType", Map.of(
                                                 "type", "string",
                                                 "enum", List.of("U65", "O65"),
-                                                "description", "Must match the serviceType resolved for the request.")),
-                                        Map.entry("planName", Map.of(
-                                                "type", "string",
-                                                "description", "Optional: plan name from session_context.plan_name for auto-resolution. Pass when known to skip the user selection prompt."))
+                                                "description", "Optional legacy filter. Omit when planName should determine U65 or O65."))
                                 )
                         )),
 
@@ -496,7 +496,7 @@ public class DrugFormularyMCPServer {
                 options,
                 selectionRequired
                         ? List.of(askUserAction("Ask which drug option matches the member's medication."))
-                        : List.of(nextToolAction("get_plans", "Resolve the member's plan to planCode.", List.of("year", "serviceType")))
+                        : List.of(nextToolAction("get_plans", "Resolve the member's plan to planCode and serviceType.", List.of("year", "planName")))
         ));
         return response;
     }
@@ -508,66 +508,42 @@ public class DrugFormularyMCPServer {
 
     private Object toolGetPlans(Map<String, Object> args) throws Exception {
         String year        = require(args, "year");
-        String serviceType = require(args, "serviceType");
-        String planName    = optional(args, "planName", null);  // optional name-filter from parent agent
+        String serviceType = optional(args, "serviceType", null);
+        String planName    = optional(args, "planName", null);
 
         log.debug("get_plans: year={} serviceType={} planName={}", year, serviceType, planName);
 
-        Collection<PlanInfo> plans = plansInfoService.lookupPlans(
-                year,
-                PlanLookupCriteria.SERVICE_TYPE,
-                new String[]{ serviceType }
-        );
-
-        if (plans == null || plans.isEmpty()) {
-            Map<String, Object> response = new LinkedHashMap<>();
-            response.put("found", false);
-            response.put("year", year);
-            response.put("serviceType", serviceType);
-            response.put("message", "No plans found for year=" + year + " serviceType=" + serviceType);
-            response.put("plans", Collections.emptyList());
-            response.put("agent", agentEnvelope(
-                    "get_plans",
-                    "not_found",
-                    "No plans were found for the selected year and service type.",
-                    false,
-                    Collections.emptyMap(),
-                    Collections.emptyList(),
-                    List.of(askUserAction("Ask for a different plan year or plan type."))
-            ));
-            return response;
+        List<Map<String, Object>> planList = new ArrayList<>();
+        if (serviceType != null && !serviceType.isBlank()) {
+            planList.addAll(lookupPlanMaps(year, serviceType));
+        } else {
+            planList.addAll(lookupPlanMaps(year, SERVICE_TYPE_U65));
+            planList.addAll(lookupPlanMaps(year, SERVICE_TYPE_O65));
         }
-
-        List<Map<String, Object>> planList = plans.stream()
-                .filter(p -> !p.isOnExchange())
-                .map(p -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("planCode",        p.getPlanId());
-                    m.put("planDescription", p.getPlanDescription());
-                    m.put("productCode",     p.getProductCode());
-                    return m;
-                })
-                .collect(Collectors.toList());
 
         if (planList.isEmpty()) {
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("found", false);
             response.put("year", year);
-            response.put("serviceType", serviceType);
-            response.put("message", "No off-exchange plans found for year=" + year + " serviceType=" + serviceType);
+            if (serviceType != null && !serviceType.isBlank()) {
+                response.put("serviceType", serviceType);
+            }
+            response.put("message", "No plans found for year=" + year + planSearchScope(serviceType, planName));
             response.put("plans", Collections.emptyList());
             response.put("agent", agentEnvelope(
-                    "get_plans", "not_found",
-                    "No off-exchange plans were found for the selected year and service type.",
-                    false, Collections.emptyMap(), Collections.emptyList(),
-                    List.of(askUserAction("Ask for a different plan year or plan type."))
+                    "get_plans",
+                    "not_found",
+                    "No plans were found for the selected year and plan search.",
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction("Ask for a different plan name or plan year."))
             ));
             return response;
         }
 
-        // â”€â”€ Optional planName filter (from parent agent context) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-        // Narrows the list before presenting options; eliminates the Python-side
-        // _resolve_plan_name_from_results() resolver.
+        // Optional planName filter from the parent orchestrator. This is the
+        // plan-name fast path: callers do not need to know U65/O65 up front.
         boolean planNameFiltered = false;
         if (planName != null && !planName.isBlank()) {
             String needle = planName.toLowerCase();
@@ -579,11 +555,28 @@ public class DrugFormularyMCPServer {
                 planNameFiltered = true;
                 log.debug("get_plans: planName filter '{}' narrowed list to {} plan(s)", planName, filtered.size());
             } else {
-                log.warn("get_plans: planName filter '{}' matched no plans â€” returning full list", planName);
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("found", false);
+                response.put("year", year);
+                response.put("planNameFilter", planName);
+                response.put("message", "No plans matched planName=" + planName + " for year=" + year + planSearchScope(serviceType, null));
+                response.put("plans", Collections.emptyList());
+                response.put("agent", agentEnvelope(
+                        "get_plans", "not_found",
+                        "No plan matched the provided plan name.",
+                        false, Collections.emptyMap(), Collections.emptyList(),
+                        List.of(askUserAction("Ask the member to confirm the exact plan name."))
+                ));
+                return response;
             }
         }
 
-        boolean isO65 = SERVICE_TYPE_O65.equalsIgnoreCase(serviceType);
+        List<String> resolvedServiceTypes = planList.stream()
+                .map(p -> String.valueOf(p.get("serviceType")))
+                .distinct()
+                .collect(Collectors.toList());
+        String resolvedServiceType = resolvedServiceTypes.size() == 1 ? resolvedServiceTypes.get(0) : null;
+        boolean isO65 = SERVICE_TYPE_O65.equalsIgnoreCase(resolvedServiceType);
         String nextStep = isO65
                 ? "Ask the member to choose their plan, then check coverage with drugId, planCode, year, and serviceType=O65."
                 : "Ask the member to choose their plan, then check coverage with drugId, planCode, year, serviceType=U65, and pharmacyNpi.";
@@ -593,29 +586,32 @@ public class DrugFormularyMCPServer {
         boolean selectionRequired = planList.size() != 1;
         Map<String, Object> contextUpdates = new LinkedHashMap<>();
         contextUpdates.put("year", year);
-        contextUpdates.put("serviceType", serviceType);
+        if (resolvedServiceType != null) {
+            contextUpdates.put("serviceType", resolvedServiceType);
+        }
         if (!selectionRequired) {
             Map<String, Object> onlyPlan = planList.get(0);
             contextUpdates.put("planCode", onlyPlan.get("planCode"));
             contextUpdates.put("planDescription", onlyPlan.get("planDescription"));
-            if (planNameFiltered) {
+            contextUpdates.put("serviceType", onlyPlan.get("serviceType"));
+            if (planNameFiltered || serviceType == null || serviceType.isBlank()) {
                 contextUpdates.put("planUserConfirmed", true);
             }
         }
 
         List<Map<String, Object>> options = planList.stream()
                 .map(p -> {
-                    Map<String, Object> opt = new LinkedHashMap<>();
-                    opt.put("label", String.valueOf(p.get("planDescription")));
-                    opt.put("value", String.valueOf(p.get("planCode")));
-                    return opt;
+                    String label = planOptionLabel(p);
+                    return option(label, String.valueOf(p.get("planCode")), p);
                 })
                 .collect(Collectors.toList());
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("found", true);
         response.put("year", year);
-        response.put("serviceType", serviceType);
+        if (resolvedServiceType != null) {
+            response.put("serviceType", resolvedServiceType);
+        }
         response.put("totalPlans", planList.size());
         if (planNameFiltered) {
             response.put("planNameFilter", planName);
@@ -623,11 +619,13 @@ public class DrugFormularyMCPServer {
         response.put("nextStep", selectionRequired ? "Ask the member to choose a plan option." : nextStep);
         // Pre-render a plain-English summary for the Python fallback_answer() to use directly.
         String plansHumanSummary = planList.isEmpty()
-                ? "No plans found for " + serviceType + " in " + year + "."
+                ? "No plans found in " + year + "."
                 : planList.size() == 1
-                        ? "Found 1 plan for " + serviceType + " in " + year + "."
-                        : "Found " + planList.size() + " plans for " + serviceType + " in " + year + ". Please select one.";
+                        ? "Found 1 plan in " + year + "."
+                        : "Found " + planList.size() + " matching plans in " + year + ". Please select one.";
         response.put("humanSummary", plansHumanSummary);
+        response.put("plans", planList);
+        response.put("responseOptions", options);
         response.put("agent", agentEnvelope(
                 "get_plans",
                 selectionRequired ? "selection_required" : "resolved",
@@ -644,6 +642,51 @@ public class DrugFormularyMCPServer {
                         : List.of(nextToolAction("check_drug_coverage", "Check coverage after drugId and planCode are known.", List.of("drugId", "planCode", "year", "serviceType")))
         ));
         return response;
+    }
+
+    private List<Map<String, Object>> lookupPlanMaps(String year, String serviceType) throws Exception {
+        Collection<PlanInfo> plans = plansInfoService.lookupPlans(
+                year,
+                PlanLookupCriteria.SERVICE_TYPE,
+                new String[]{ serviceType }
+        );
+        if (plans == null || plans.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return plans.stream()
+                .filter(p -> !p.isOnExchange())
+                .map(p -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("planCode",        p.getPlanId());
+                    m.put("planDescription", p.getPlanDescription());
+                    m.put("productCode",     p.getProductCode());
+                    m.put("serviceType",     serviceType);
+                    m.put("planYear",        year);
+                    m.put("onExchange",      p.isOnExchange());
+                    return m;
+                })
+                .collect(Collectors.toList());
+    }
+
+    private String planSearchScope(String serviceType, String planName) {
+        List<String> pieces = new ArrayList<>();
+        if (serviceType != null && !serviceType.isBlank()) {
+            pieces.add("serviceType=" + serviceType);
+        }
+        if (planName != null && !planName.isBlank()) {
+            pieces.add("planName=" + planName);
+        }
+        return pieces.isEmpty() ? "" : " (" + String.join(", ", pieces) + ")";
+    }
+
+    private String planOptionLabel(Map<String, Object> plan) {
+        String description = String.valueOf(plan.get("planDescription"));
+        String serviceType = String.valueOf(plan.get("serviceType"));
+        Object onExchange = plan.get("onExchange");
+        if (SERVICE_TYPE_U65.equalsIgnoreCase(serviceType) && onExchange instanceof Boolean) {
+            return description + (Boolean.TRUE.equals(onExchange) ? " on-exchange" : " off-exchange");
+        }
+        return description;
     }
 
     // ======================================================================
@@ -737,7 +780,7 @@ public class DrugFormularyMCPServer {
                     Collections.emptyList(),
                     List.of(
                             nextToolAction("search_drugs", "Try a different drug selection.", List.of("name", "serviceType")),
-                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "serviceType"))
+                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "planName"))
                     )
             ));
             return response;
@@ -917,7 +960,7 @@ public class DrugFormularyMCPServer {
                     Collections.emptyList(),
                     List.of(
                             nextToolAction("search_drugs", "Try a different drug selection.", List.of("name", "serviceType")),
-                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "serviceType"))
+                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "planName"))
                     )
             ));
             return response;
@@ -1233,7 +1276,7 @@ public class DrugFormularyMCPServer {
                     List.of("drugId", "planCode", "year", "serviceType")
             ));
         }
-        actions.add(nextToolAction("get_plans", "Optionally compare this drug on another plan.", List.of("year", "serviceType")));
+        actions.add(nextToolAction("get_plans", "Optionally compare this drug on another plan.", List.of("year", "planName")));
         actions.add(nextToolAction("search_drugs", "Optionally look up a different drug.", List.of("name", "serviceType")));
         return actions;
     }
@@ -1378,7 +1421,8 @@ public class DrugFormularyMCPServer {
                 ));
                 metadata.put("x-agent-hints", List.of(
                         "For multi-drug requests, call once per drug name in the same round.",
-                        "If serviceType is unknown, ask for U65 or O65 before searching.",
+                        "If serviceType is unknown and session_context.planName or pendingPlanName is present, call get_plans with planName and year first so MCP resolves U65/O65.",
+                        "If serviceType is unknown and no plan name is available, ask for the plan name or U65/O65 before searching.",
                         "NAME ARG: Pass ONLY the bare drug name â€” strip dosage, strength, form, route. Examples: 'adderall 10 mg' -> name='adderall'; 'Ozempic 0.5 mg injection' -> name='ozempic'.",
                         "MULTI-DRUG BATCH: When user selects a variant for one drug in a multi-drug session, emit check_drug_coverage for ALL drugs in that batch whose drugId is resolved.",
                         "When search_drugs returns a single result with bestMatch=true in the response, use that drugId directly without asking the user to confirm.",
@@ -1406,6 +1450,7 @@ public class DrugFormularyMCPServer {
                                 "found", Map.of("type", "boolean"),
                                 "year", Map.of("type", "string"),
                                 "serviceType", Map.of("type", "string", "enum", List.of("U65", "O65")),
+                                "planNameFilter", Map.of("type", "string"),
                                 "totalPlans", Map.of("type", "integer"),
                                 "responseOptions", Map.of("type", "array", "items", Map.of("type", "object")),
                                 "agent", Map.of("type", "object"),
@@ -1424,6 +1469,10 @@ public class DrugFormularyMCPServer {
                         )
                 ));
                 metadata.put("examples", List.of(
+                        Map.of("user", "Is Eliquis covered on Blue Advantage Complete?", "call", Map.of(
+                                "tool", "get_plans",
+                                "args", Map.of("year", "2026", "planName", "Blue Advantage Complete")
+                        )),
                         Map.of("user", "2026 Medicare plans", "call", Map.of(
                                 "tool", "get_plans",
                                 "args", Map.of("year", "2026", "serviceType", "O65")
@@ -1431,10 +1480,12 @@ public class DrugFormularyMCPServer {
                 ));
                 metadata.put("x-agent-hints", List.of(
                         "Use a configured default coverage year when the user does not specify a year.",
+                        "If session_context.planName or pendingPlanName is present and planCode/serviceType are not resolved, call get_plans once with planName and year before search_drugs.",
+                        "Do NOT call get_plans separately for U65 and O65 to classify a plan name -- this Java MCP tool determines the matching serviceType.",
                         "Do NOT call get_plans if planCode is already confirmed in session_context (planUserConfirmed=true) -- the plan is already resolved.",
                         "ORDERING: NEVER call get_plans and check_drug_coverage in the same planning round — the user must select a plan from results first.",
-                        "NEVER silently read planCode from session context without explicit user selection or plan_name auto-match via the planName arg.",
-                        "Pass planName arg when session_context.plan_name is set â€ Java will auto-resolve to planCode when exactly one plan matches and inject planUserConfirmed=true into agent.contextUpdates.",
+                        "NEVER silently read planCode from session context without explicit user selection or planName auto-match via the planName arg.",
+                        "Pass planName arg when session_context.planName or session_context.plan_name is set. Java will auto-resolve to planCode and serviceType when exactly one plan matches and inject planUserConfirmed=true into agent.contextUpdates.",
                         "Exception for plan auto-match fast-path: if get_plans returns agent.contextUpdates.planUserConfirmed=true, the planCode is confirmed and can be used in the next round for check_drug_coverage.",
                         "SKIP IF CONFIRMED: If session_context already contains planUserConfirmed=true AND planCode is present, do NOT call this tool. Use the confirmed planCode directly as an argument to check_drug_coverage. Re-calling get_plans when the plan is already confirmed will present the user with a redundant plan selection list and break the conversation flow."
                 ));

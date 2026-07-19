@@ -66,6 +66,15 @@ class TestToolsListEndpoint:
             assert "description" in tool
             assert "inputSchema" in tool
 
+    def test_get_plans_accepts_plan_name_without_service_type(self, client):
+        resp = client.get("/tools/list")
+        get_plans = next(tool for tool in resp.json()["tools"] if tool["name"] == "get_plans")
+        schema = get_plans["inputSchema"]
+
+        assert schema["required"] == ["year"]
+        assert "planName" in schema["properties"]
+        assert "serviceType" in schema["properties"]
+
 
 # ---------------------------------------------------------------------------
 # Tools call endpoint
@@ -337,6 +346,23 @@ class TestChatEndpoint:
         assert data["tools_called"][0]["success"] is True
         assert "Confirm your pharmacy" in data["suggested_next_steps"]
         assert "dspy_intent" in data["steps_executed"]
+
+    def test_chat_preserves_parent_plan_name_context(self, client):
+        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
+            mock_wf = MagicMock()
+            mock_wf.invoke.return_value = MOCK_WORKFLOW_RESULT
+            mock_get_workflow.return_value = mock_wf
+            resp = client.post(
+                "/chat",
+                json={
+                    "question": "Is Eliquis covered?",
+                    "session_context": {"planName": "Blue Advantage Complete", "year": "2026"},
+                },
+            )
+
+        assert resp.status_code == 200
+        initial_state = mock_wf.invoke.call_args.args[0]
+        assert initial_state["session_context"]["planName"] == "Blue Advantage Complete"
 
     def test_chat_empty_question_rejected(self, client):
         resp = client.post("/chat", json={"question": ""})

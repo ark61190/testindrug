@@ -73,12 +73,13 @@ Outputs:
 
 ### Get Plans Tool
 
-Purpose: find plans for service type and year.
+Purpose: resolve a plan by plan name and year. When only a plan name is supplied, Java MCP determines whether the plan is U65 or O65 and returns the matching `serviceType`.
 
 Inputs:
 
-- `serviceType`
 - `year`
+- `planName`
+- optional legacy `serviceType`
 
 Outputs:
 
@@ -138,7 +139,7 @@ Outputs:
 Coverage lookup depends on resolved identifiers:
 
 1. Drug name must resolve to `drugId`.
-2. Service type and year must resolve to a plan or plan list.
+2. Plan name and year must resolve to `planCode` and `serviceType` through Get Plans Tool.
 3. U65 requires a pharmacy NPI from Pharmacy Tool.
 4. O65 uses configured `O65_DEFAULT_PHARMACY_NPI`.
 5. Coverage Tool returns the grounded answer facts.
@@ -159,6 +160,7 @@ For multiple drugs:
 The planner should ask for missing required fields before calling tools:
 
 - Missing service type: ask U65 or O65.
+- Missing plan name when service type is unknown: ask for the plan name.
 - Missing drug name: ask for the drug.
 - Missing year with no default: ask for year.
 - U65 missing ZIP/radius: ask for pharmacy search details.

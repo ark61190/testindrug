@@ -23,6 +23,7 @@ _TOOL_RESULT_KEEP_KEYS = {
     "drugName",
     "drugDescription",
     "planCode",
+    "planName",
     "planDescription",
     "year",
     "planYear",
@@ -47,6 +48,7 @@ _CONTEXT_UPDATE_KEYS = (
     "drugName",
     "drugDescription",
     "planCode",
+    "planName",
     "planDescription",
     "year",
     "planYear",
@@ -78,6 +80,12 @@ _PHARMACY_CONTEXT_KEYS = (
     "zipCode",
     "radius",
     "lastPharmacyZip",
+)
+_PLAN_CONTEXT_KEYS = (
+    "serviceType",
+    "planCode",
+    "planDescription",
+    "planUserConfirmed",
 )
 _DRUG_CONTEXT_KEYS = (
     "drugId",
@@ -127,6 +135,7 @@ class FormularyDomainPolicy:
 
     def prepare_session_context(self, session_context: dict[str, Any]) -> dict[str, Any]:
         prepared = dict(session_context)
+        _normalize_plan_name_context(prepared)
         if not prepared.get("year"):
             prepared["year"] = get_settings().default_year or str(date.today().year)
         return prepared
@@ -147,9 +156,28 @@ class FormularyDomainPolicy:
         """
 
         prepared = dict(session_context)
+        _normalize_plan_name_context(prepared)
         normalized_message = _normalize_text(message)
         pharmacy_change_requested = _is_pharmacy_change_request(normalized_message)
         requested_drug_names = _extract_requested_drug_names(normalized_message)
+        pending_plan_name = _pending_plan_name(prepared)
+
+        if pending_plan_name and prepared.get("planCode"):
+            current_plan_name = str(prepared.get("planDescription") or "").strip()
+            if current_plan_name and not _plan_names_match(pending_plan_name, current_plan_name):
+                previous_plan_code = prepared.get("planCode")
+                previous_plan_name = prepared.get("planDescription")
+                previous_service_type = prepared.get("serviceType")
+                if previous_plan_code:
+                    prepared["previousPlanCode"] = previous_plan_code
+                if previous_plan_name:
+                    prepared["previousPlanDescription"] = previous_plan_name
+                if previous_service_type:
+                    prepared["previousServiceType"] = previous_service_type
+                for key in _PLAN_CONTEXT_KEYS:
+                    prepared.pop(key, None)
+                prepared["planName"] = pending_plan_name
+                prepared["pendingPlanName"] = pending_plan_name
 
         zip_code = _extract_zip_code(normalized_message)
         if zip_code:
@@ -231,7 +259,24 @@ class FormularyDomainPolicy:
         """Repair/guard tool calls using deterministic formulary session policy."""
 
         adjusted: list[dict[str, Any]] = []
+        service_type = _resolved_service_type(session_context)
+        pending_plan_name = _pending_plan_name(session_context)
+        plan_is_resolved = bool(session_context.get("planCode") and service_type in {"U65", "O65"})
+        needs_plan_resolution = bool(pending_plan_name and not plan_is_resolved)
         for call in calls:
+            if (
+                needs_plan_resolution
+                and call.get("tool") == "get_plans"
+            ):
+                continue
+            if (
+                needs_plan_resolution
+                and call.get("tool")
+                in {"search_drugs", "find_pharmacy", "check_drug_coverage", "validate_coverage_readiness"}
+            ):
+                continue
+            if _tool_requires_service_type(call) and not _resolved_service_type(session_context):
+                continue
             if call.get("tool") == "find_pharmacy" and str(
                 session_context.get("serviceType") or ""
             ).upper() == "O65":
@@ -241,7 +286,15 @@ class FormularyDomainPolicy:
             adjusted.append(call)
 
         pending_drug_names = _pending_drug_names(session_context)
-        service_type = str(session_context.get("serviceType") or "").strip().upper()
+        if needs_plan_resolution and not _has_tool_call(adjusted, "get_plans"):
+            plan_args = {
+                "year": str(session_context.get("year") or get_settings().default_year or date.today().year),
+                "planName": pending_plan_name,
+            }
+            if service_type in {"U65", "O65"}:
+                plan_args["serviceType"] = service_type
+            adjusted.insert(0, {"tool": "get_plans", "args": plan_args})
+
         if service_type in {"U65", "O65"} and not session_context.get("drugId"):
             for pending_drug_name in reversed(pending_drug_names):
                 if (
@@ -458,8 +511,8 @@ class FormularyDomainPolicy:
         if tool_results:
             return "I found formulary information and need one more detail to finish the answer."
         return (
-            "I can help with drug formulary coverage. Please share the plan type, drug, "
-            "plan, and year you want to check."
+            "I can help with drug formulary coverage. Please share the drug name, "
+            "plan name, and year you want to check."
         )
 
     def latest_tool_value(self, key: str, tool_results: list[dict[str, Any]]) -> Any:
@@ -512,6 +565,56 @@ def _tool_result_sources(envelope: dict[str, Any]) -> list[dict[str, Any]]:
 def _normalize_text(text: str) -> str:
     normalized = re.sub(r"[^a-z0-9]+", " ", text.lower())
     return " ".join(normalized.split())
+
+
+def _normalize_plan_name_context(session_context: dict[str, Any]) -> None:
+    plan_name = _context_plan_name(session_context)
+    if not plan_name:
+        return
+    session_context["planName"] = plan_name
+    session_context["pendingPlanName"] = plan_name
+
+
+def _context_plan_name(session_context: dict[str, Any]) -> str | None:
+    for key in ("planName", "plan_name", "planDescription", "plan"):
+        value = str(session_context.get(key) or "").strip()
+        if value:
+            return value
+    extra = session_context.get("extra")
+    if isinstance(extra, dict):
+        for key in ("planName", "plan_name", "planDescription", "plan"):
+            value = str(extra.get(key) or "").strip()
+            if value:
+                return value
+    return None
+
+
+def _pending_plan_name(session_context: dict[str, Any]) -> str | None:
+    value = str(session_context.get("pendingPlanName") or session_context.get("planName") or "").strip()
+    return value or None
+
+
+def _plan_names_match(left: str, right: str) -> bool:
+    normalized_left = _normalize_text(left)
+    normalized_right = _normalize_text(right)
+    return bool(
+        normalized_left
+        and normalized_right
+        and (normalized_left in normalized_right or normalized_right in normalized_left)
+    )
+
+
+def _resolved_service_type(session_context: dict[str, Any]) -> str:
+    service_type = str(session_context.get("serviceType") or "").strip().upper()
+    return service_type if service_type in {"U65", "O65"} else ""
+
+
+def _tool_requires_service_type(call: dict[str, Any]) -> bool:
+    tool_name = str(call.get("tool") or "")
+    if tool_name not in {"search_drugs", "find_pharmacy", "check_drug_coverage", "validate_coverage_readiness"}:
+        return False
+    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    return str(args.get("serviceType") or "").strip().upper() not in {"U65", "O65"}
 
 
 def _is_pharmacy_change_request(normalized_message: str) -> bool:

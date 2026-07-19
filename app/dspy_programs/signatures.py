@@ -55,9 +55,12 @@ class ToolSelectionSignature(dspy.Signature):
             "Resolve user selections from session_context.lastResponseOptions and "
             "session_context.optionHistory grouped by source tool when present. "
             "Honor session_context.pendingDrugNames, session_context.pendingPharmacyNames, "
+            "session_context.planName, session_context.pendingPlanName, "
             "and session_context.pharmacyChangeRequested: do not reuse previousDrugId or "
             "previousPharmacyNpi for a new request, search each pending drug, and collect/search "
             "a new pharmacy before U65 coverage when pharmacy context is missing or changing. "
+            "If planName is present but planCode or serviceType is missing, call get_plans once "
+            "with planName and year before search_drugs; do not probe U65 and O65 separately. "
             "If a prior tool result returned selection_required but the user message clearly identifies one option, "
             "continue with that option instead of asking again."
         )

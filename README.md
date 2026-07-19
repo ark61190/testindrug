@@ -32,21 +32,21 @@ The agent must not recommend treatment, diagnose conditions, or advise a member 
 ### U65 Flow
 
 1. Parse user request with DSPy.
-2. Extract drug names, year, service type, ZIP code, radius, and plan hints.
-3. Ask a follow-up if required fields are missing.
-4. Call Pharmacy Tool with ZIP/radius.
-5. Call Search Drugs Tool once per drug.
-6. Call Get Plans Tool for service type and year.
+2. Extract drug names, year, plan name, ZIP code, radius, and pharmacy hints.
+3. If only a plan name is known, call Get Plans Tool once with `planName` and `year`; Java MCP resolves `planCode` and `serviceType`.
+4. Ask a follow-up if required fields are missing.
+5. Call Pharmacy Tool with ZIP/radius.
+6. Call Search Drugs Tool once per drug using the resolved `serviceType`.
 7. Call Coverage Tool once per drug with `drugId`, `planCode`, `year`, `serviceType=U65`, and `pharmacyNpi` from the Pharmacy Tool.
 8. Generate a grounded response with structured JSON metadata.
 
 ### O65 Flow
 
 1. Parse user request with DSPy.
-2. Extract drug names, year, service type, and plan hints.
-3. Ask a follow-up if required fields are missing.
-4. Call Search Drugs Tool once per drug.
-5. Call Get Plans Tool for service type and year.
+2. Extract drug names, year, and plan name.
+3. If only a plan name is known, call Get Plans Tool once with `planName` and `year`; Java MCP resolves `planCode` and `serviceType`.
+4. Ask a follow-up if required fields are missing.
+5. Call Search Drugs Tool once per drug using the resolved `serviceType`.
 6. Do not call Pharmacy Tool.
 7. Call Coverage Tool once per drug with configured `O65_DEFAULT_PHARMACY_NPI`.
 8. Generate a grounded response without invented pricing.
@@ -62,7 +62,7 @@ The Java REST APIs are exposed to the agent through MCP tools. The agent treats 
 Required tools:
 
 - Search Drugs Tool: resolves `drugId` from a drug name and service type.
-- Get Plans Tool: resolves available plans for `serviceType` and `year`.
+- Get Plans Tool: resolves `planCode` and `serviceType` from `planName` and `year`, or lists plans for legacy `serviceType`/`year` requests.
 - Pharmacy Tool: resolves `pharmacyNpi` from ZIP/radius for U65 only.
 - Coverage Tool: returns grounded coverage, tier, restrictions, pricing, and alternatives.
 

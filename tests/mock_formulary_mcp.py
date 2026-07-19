@@ -425,7 +425,17 @@ class MockFormularyRegistry:
 
     def _tool_get_plans(self, args: dict[str, Any]) -> dict[str, Any]:
         service_type = str(args.get("serviceType", "")).upper()
-        plans = O65_PLANS if service_type == "O65" else U65_PLANS
+        if service_type == "O65":
+            plans = list(O65_PLANS)
+        elif service_type == "U65":
+            plans = list(U65_PLANS)
+        else:
+            plans = [*U65_PLANS, *O65_PLANS]
+        plan_name = str(args.get("planName") or "").lower().strip()
+        if plan_name:
+            plans = [plan for plan in plans if plan_name in plan["planDescription"].lower()]
+        resolved_service_types = sorted({plan["serviceType"] for plan in plans})
+        resolved_service_type = resolved_service_types[0] if len(resolved_service_types) == 1 else service_type
         options = [
             option(
                 _plan_label(plan),
@@ -437,14 +447,20 @@ class MockFormularyRegistry:
         return {
             "found": bool(plans),
             "year": args.get("year"),
-            "serviceType": service_type,
+            "serviceType": resolved_service_type,
             "totalPlans": len(plans),
             "plans": plans,
             "responseOptions": options,
             "agent": agent_envelope(
                 "get_plans",
                 "selection_required" if len(plans) != 1 else "resolved",
-                context={} if len(plans) != 1 else _plan_context(plans[0]),
+                context=(
+                    {"serviceType": resolved_service_type, "year": args.get("year")}
+                    if len(plans) != 1 and resolved_service_type
+                    else {}
+                    if len(plans) != 1
+                    else {**_plan_context(plans[0]), "planUserConfirmed": bool(plan_name)}
+                ),
                 options=options,
                 selection_required=len(plans) != 1,
             ),
