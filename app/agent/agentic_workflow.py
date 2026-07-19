@@ -110,12 +110,19 @@ class DSPyAgenticWorkflow:
         )
 
     def _prepare_turn(self, initial_state: dict[str, Any]) -> AgentTurn:
+        message = str(initial_state.get("question") or "").strip()
         session_context = self.domain_policy.prepare_session_context(
             dict(initial_state.get("session_context") or {})
         )
+        turn_context_preparer = getattr(self.domain_policy, "prepare_turn_context", None)
+        if callable(turn_context_preparer):
+            session_context = turn_context_preparer(
+                message=message,
+                session_context=session_context,
+            )
 
         return AgentTurn(
-            message=str(initial_state.get("question") or "").strip(),
+            message=message,
             session_context=session_context,
             memory=initial_state.get("memory") or {},
             retrieved_context=initial_state.get("retrieved_context") or [],
@@ -478,6 +485,13 @@ class DSPyAgenticWorkflow:
                 domain_policy=self.domain_policy,
             )
             calls.append({"tool": tool_name, "args": resolved_args})
+        call_adjuster = getattr(self.domain_policy, "adjust_tool_calls", None)
+        if callable(call_adjuster):
+            return call_adjuster(
+                calls,
+                session_context=session_context,
+                tool_results=tool_results,
+            )
         return calls
 
     def _available_tool_names(self) -> set[str]:
@@ -603,9 +617,3 @@ def _requires_user_input(plan_doc: dict[str, Any]) -> bool:
     if isinstance(clarification, dict) and clarification.get("needed"):
         return True
     return False
-
-
-def _merge_option_history(ctx: dict[str, Any], options: list[dict[str, Any]]) -> None:
-    """Compatibility shim; formulary option history lives in the domain policy."""
-
-    FormularyDomainPolicy().merge_response_options(ctx, options)

@@ -8,42 +8,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
-# ---------------------------------------------------------------------------
-# Health
-# ---------------------------------------------------------------------------
-
-class HealthResponse(BaseModel):
-    status: str
-    service: str
-    bedrock: dict[str, str]
-    mcp_base_url: str
-
-
-# ---------------------------------------------------------------------------
-# Tools
-# ---------------------------------------------------------------------------
-
-class ToolDefinition(BaseModel):
-    name: str
-    description: str
-    inputSchema: dict[str, Any]
-
-
-class ToolsListResponse(BaseModel):
-    tools: list[ToolDefinition]
-    total: int
-
-
 class ToolInvokeRequest(BaseModel):
     name: str = Field(..., description="Tool name (must exist in registry)")
     arguments: dict[str, Any] = Field(default_factory=dict)
-
-
-class ToolInvokeResponse(BaseModel):
-    tool: str
-    success: bool
-    result: dict[str, Any] | None = None
-    error: str | None = None
 
 
 # ---------------------------------------------------------------------------

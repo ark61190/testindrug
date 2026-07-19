@@ -12,8 +12,8 @@ truncates selectable options.
 
 The current project is a functional Drug Formulary sub-agent, but it is not yet
 an enterprise reusable AI agent framework. It has the right ingredients:
-FastAPI, DSPy, Bedrock, LangChain tool wrappers, MCP discovery, Java MCP tools,
-memory interfaces, RAG interfaces, and tracing. The main architectural issue is
+FastAPI, DSPy, Bedrock, MCP discovery, Java MCP tools, memory interfaces, RAG
+interfaces, and tracing. The main architectural issue is
 that these pieces are still arranged around one drug formulary implementation.
 
 The target architecture should separate:
@@ -76,7 +76,7 @@ sequenceDiagram
 |---|---|---|
 | API shell | `app/main.py`, `service.py`, `app/routers/*` | Functional, but duplicate chat routes and in-memory session logic live in routers. |
 | Agent orchestration | `app/agent/orchestrator.py`, `app/agent/agentic_workflow.py`, `app/framework/*`, `app/domains/formulary/*` | Framework contracts/session helpers now live under `app/framework`; formulary-specific context/result behavior lives under `app/domains/formulary`. |
-| DSPy | `app/dspy_programs/signatures.py`, `modules.py`, `optimizers.py` | Centralized signatures, but many modules are not wired into runtime and optimizer story is incomplete. |
+| DSPy | `app/dspy_programs/signatures.py`, `modules.py` | Runtime signatures and modules are centralized; curated eval examples remain future work. |
 | Bedrock/LLM | baseline: `app/bedrock_client.py`, `app/dspy_bedrock.py`, `app/llm/*`; current: `app/llm/bedrock.py` | Baseline had duplicated abstraction layers; current code consolidates Bedrock invocation, DSPy configuration, model failover, and provider usage capture. Streaming and full provider-agnostic DSPy contracts remain future work. |
 | MCP | `app/mcp_client.py`, `app/tools/registry.py` | Correct boundary, but sync HTTP, local schema overrides, and registry/tool execution responsibilities are mixed. |
 | Memory | `app/memory/store.py` | Good interface, in-memory only, no retention/redaction policy. |
@@ -186,16 +186,15 @@ Recommendation:
 - implement model selection, failover, retries, metrics, and streaming at this
   layer only
 
-### 5. LangChain Usage Is Minimal And Should Stay Minimal
+### 5. Tool Integration Is Direct
 
-Current LangChain usage is limited to `BaseTool` wrappers around MCP tools.
-There is no LangGraph and no LangChain business chain.
+Current tool integration is direct through `MCPClient` and `ToolRegistry`.
+There is no separate agent framework wrapping the tool calls.
 
 Decision:
 
-- keep LangChain only as an optional interoperability adapter
 - DSPy remains planner/orchestrator
-- do not introduce LangGraph unless there is a measurable need for graph-native
+- do not introduce another orchestration framework unless there is a measurable need for graph-native
   state, checkpointing, or human-in-loop workflows
 
 ### 6. Session State Is Not Production-Grade
@@ -268,11 +267,12 @@ when multiple ZIPs are plausible.
 
 Correct enterprise options:
 
-1. **Preferred**: Add an MCP `resolve_location` capability that returns
+1. **Preferred**: Ask the user for a 5-digit ZIP when no trusted ZIP is
+   available.
+2. **Future option**: Add a real geocoding-backed MCP capability that returns
    `{candidates:[{city,state,zip,confidence}], ambiguous:boolean}`.
-2. **Acceptable short term**: DSPy infers a high-confidence ZIP and calls
-   `find_pharmacy`, with the MCP pharmacy result acting as validation.
-3. **Avoid**: Python keyword rules such as `if "pelham" in query`.
+3. **Avoid**: Echo-only helper tools that ask the agent to invent a ZIP, and
+   Python keyword rules such as `if "pelham" in query`.
 
 This keeps geography behavior dynamic and testable without hardcoded workflow
 logic.
@@ -347,7 +347,7 @@ app/
   framework/
     runtime.py            # reusable AgentRuntime and turn lifecycle
     dspy.py               # DSPy base contracts, compiler/evaluator hooks
-    mcp.py                # MCP client, registry, executor, LangChain adapter
+    mcp.py                # MCP client, registry, executor
     llm.py                # provider contract + Bedrock provider + DSPy LM
     memory.py             # memory/session interfaces and in-memory impls
     knowledge.py          # retrieval interfaces and no-op/vector impls
@@ -483,11 +483,13 @@ sequenceDiagram
 
 ### Location Handling Recommendation
 
-Add one of these MCP-level capabilities:
+The current MCP contract does not include a location resolver. If city/state
+lookup becomes required, add a real geocoding-backed MCP capability rather than
+an echo-only confirmation helper:
 
 ```json
 {
-  "name": "resolve_location",
+  "name": "resolve_zip_code",
   "arguments": {
     "locationText": "Pelham",
     "state": "AL",
@@ -504,7 +506,7 @@ Add one of these MCP-level capabilities:
 
 Then DSPy can:
 
-- call `resolve_location`
+- call `resolve_zip_code`
 - if one high-confidence candidate, call `find_pharmacy`
 - if many candidates, ask user to choose
 
@@ -614,11 +616,11 @@ Alternatives:
 
 - LangGraph state machine
 - custom deterministic workflow
-- LangChain AgentExecutor
+- third-party agent executors
 
 Why:
 
-- DSPy signatures/optimizers provide declarative behavior and measurable
+- DSPy signatures and evals provide declarative behavior and measurable
   improvement paths.
 - The user explicitly wants no deterministic routing/workflow logic.
 
@@ -646,12 +648,12 @@ Tradeoff:
 
 - MCP server quality becomes critical.
 
-### ADR-003: LangChain Is Optional Interop, Not Orchestration
+### ADR-003: MCP Registry Is Tool Interop, Not Orchestration
 
 Decision:
 
-- Keep LangChain only for tool wrapper compatibility unless a clear integration
-  need emerges.
+- Keep tool interop at the MCP registry boundary unless a clear integration
+  need emerges for another framework.
 
 Why:
 
@@ -668,12 +670,15 @@ Why:
 
 - New tools should not require Python framework changes.
 
-### ADR-005: Location Resolution Should Be A Capability
+### ADR-005: Location Resolution Requires Authoritative Data
 
 Decision:
 
-- City/location to ZIP resolution should be handled by DSPy plus MCP
-  `resolve_location`, not Python keyword matching.
+- The current MCP contract asks for a user-confirmed 5-digit ZIP before
+  `find_pharmacy`.
+- If city/location to ZIP resolution is added later, it should use an
+  authoritative data source, not Python keyword matching or an agent-supplied
+  best guess.
 
 Why:
 

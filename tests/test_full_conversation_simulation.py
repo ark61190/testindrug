@@ -7,7 +7,6 @@ from app.tools.registry import ToolCapability
 
 
 TOOLS = [
-    "start_session",
     "find_pharmacy",
     "search_drugs",
     "get_plans",

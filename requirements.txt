@@ -2,11 +2,6 @@
 fastapi[standard]>=0.115.0
 uvicorn[standard]>=0.30.0
 
-# LangChain — core + AWS Bedrock backend (NO langgraph)
-langchain>=0.3.0
-langchain-core>=0.3.0
-langchain-aws>=0.2.0,<1.5.0
-
 # DSPy — intent classification, tool routing, answer composition
 dspy-ai>=2.4.17
 

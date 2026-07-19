@@ -6,7 +6,7 @@ This is not a clinical or medical advice chatbot. Responses are limited to formu
 
 ## What This Project Does
 
-The application accepts chat messages, uses DSPy modules to interpret intent and entities, plans MCP tool calls, executes tools against the Java-backed MCP server, and returns grounded answers. It supports human-readable chat responses and structured JSON responses for parent orchestrators or API clients.
+The application accepts chat messages, uses DSPy modules and formulary domain policy to interpret intent and request context, plans MCP tool calls, executes tools against the Java-backed MCP server, and returns grounded answers. It supports human-readable chat responses and structured JSON responses for parent orchestrators or API clients.
 
 ## Drug Formulary Chat Agent
 
@@ -72,7 +72,6 @@ Tool names are configuration-driven:
 - `TOOL_GET_PLANS`
 - `TOOL_FIND_PHARMACY`
 - `TOOL_CHECK_COVERAGE`
-- `TOOL_START_SESSION`
 
 The registry also normalizes common argument aliases before invoking MCP.
 
@@ -81,17 +80,12 @@ The registry also normalizes common argument aliases before invoking MCP.
 DSPy owns natural-language reasoning and generation. The project includes modules for:
 
 - `IntentParser`: classifies coverage, pricing, restrictions, alternatives, comparison, and general intents.
+- `ContextBuilderProgram`: optional context compression when enabled.
 - `ToolPlanner`: selects MCP tools from capability metadata.
 - `ToolExecutionPlanner`: optional deeper DSPy pass for dependency resolution when enabled.
-- `CoverageReasoner`: reasons over coverage outputs.
 - `ResponseSynthesizer`: generates grounded human-readable and structured responses.
-- `FollowUpProgram`: proposes safe next actions.
 
 DSPy programs live in `app/dspy_programs/`; the production chat path does not use legacy deterministic planners.
-
-## LangChain Usage
-
-LangChain is used only where useful for tool wrappers and integration plumbing. Business reasoning stays in DSPy and domain policy layers.
 
 ## AWS Bedrock Usage
 
@@ -134,7 +128,6 @@ app/
   dspy_programs/
     signatures.py              Compact DSPy signatures
     modules.py                 Modular DSPy programs
-    optimizers.py              DSPy optimizer hooks
   llm/
     base.py                    LLM provider contracts
     bedrock.py                 Bedrock provider
@@ -203,7 +196,6 @@ Open:
 | `TOOL_GET_PLANS` | MCP Get Plans tool name |
 | `TOOL_FIND_PHARMACY` | MCP Pharmacy tool name |
 | `TOOL_CHECK_COVERAGE` | MCP Coverage tool name |
-| `TOOL_START_SESSION` | MCP session tool name |
 | `DEFAULT_PHARMACY_RADIUS` | Optional U65 pharmacy radius default |
 | `O65_DEFAULT_PHARMACY_NPI` | Configured O65 coverage NPI |
 | `U65_FALLBACK_PHARMACY_NPI` | Optional dev-only U65 fallback NPI; leave blank in production |

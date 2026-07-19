@@ -6,17 +6,8 @@ import dspy
 
 from app.config import get_settings
 from app.dspy_programs.signatures import (
-    ClarificationPlanningSignature,
-    ClinicalQuestionAnsweringSignature,
     ContextBuilderSignature,
-    CoverageAnalysisSignature,
-    DrugAlternativeRecommendationSignature,
-    DrugFormularySearchSignature,
-    EntityExtractionSignature,
-    EligibilityVerificationSignature,
-    FollowUpQuestionGenerationSignature,
     IntentClassificationSignature,
-    PlanComparisonSignature,
     ResponseGenerationSignature,
     ToolExecutionPlanningSignature,
     ToolSelectionSignature,
@@ -63,22 +54,6 @@ class ContextBuilderProgram(dspy.Module):
         )
 
 
-class EntityExtractor(dspy.Module):
-    def __init__(self) -> None:
-        self.extract = _predictor(EntityExtractionSignature)
-
-    def forward(self, user_message: str, context_json: str):
-        return self.extract(user_message=user_message, context_json=context_json)
-
-
-class ClarificationPlanner(dspy.Module):
-    def __init__(self) -> None:
-        self.plan = _predictor(ClarificationPlanningSignature)
-
-    def forward(self, entities_json: str, requirements_json: str):
-        return self.plan(entities_json=entities_json, requirements_json=requirements_json)
-
-
 class ToolPlannerProgram(dspy.Module):
     def __init__(self) -> None:
         self.plan = _predictor(ToolSelectionSignature)
@@ -103,75 +78,6 @@ class ToolExecutionPlanner(dspy.Module):
         return self.plan(tool_plan_json=tool_plan_json, tool_results_json=tool_results_json)
 
 
-class CoverageAnalysisProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.analyze = _predictor(CoverageAnalysisSignature)
-
-    def forward(self, user_message: str, context_json: str, tool_results_json: str):
-        return self.analyze(
-            user_message=user_message,
-            context_json=context_json,
-            tool_results_json=tool_results_json,
-        )
-
-
-class CoverageReasoner(CoverageAnalysisProgram):
-    """Requested DSPy module name for coverage reasoning."""
-
-
-class DrugFormularySearchProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.search = _predictor(DrugFormularySearchSignature)
-
-    def forward(self, user_message: str, context_json: str):
-        return self.search(user_message=user_message, context_json=context_json)
-
-
-class EligibilityVerificationProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.verify = _predictor(EligibilityVerificationSignature)
-
-    def forward(self, user_message: str, context_json: str):
-        return self.verify(user_message=user_message, context_json=context_json)
-
-
-class DrugAlternativeProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.recommend = dspy.MultiChainComparison(DrugAlternativeRecommendationSignature)
-
-    def forward(
-        self,
-        user_message: str,
-        context_json: str,
-        coverage_results_json: str,
-    ):
-        return self.recommend(
-            user_message=user_message,
-            context_json=context_json,
-            coverage_results_json=coverage_results_json,
-        )
-
-
-class PlanComparisonProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.compare = dspy.ProgramOfThought(PlanComparisonSignature)
-
-    def forward(self, user_message: str, context_json: str, plan_results_json: str):
-        return self.compare(
-            user_message=user_message,
-            context_json=context_json,
-            plan_results_json=plan_results_json,
-        )
-
-
-class ClinicalBoundaryProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.answer = _predictor(ClinicalQuestionAnsweringSignature)
-
-    def forward(self, user_message: str, context_json: str):
-        return self.answer(user_message=user_message, context_json=context_json)
-
-
 class ResponseProgram(dspy.Module):
     def __init__(self) -> None:
         self.generate = _predictor(ResponseGenerationSignature)
@@ -193,15 +99,3 @@ class ResponseProgram(dspy.Module):
 
 class ResponseSynthesizer(ResponseProgram):
     """Requested DSPy module name for grounded response generation."""
-
-
-class FollowUpProgram(dspy.Module):
-    def __init__(self) -> None:
-        self.generate = _predictor(FollowUpQuestionGenerationSignature)
-
-    def forward(self, user_message: str, context_json: str, final_answer: str):
-        return self.generate(
-            user_message=user_message,
-            context_json=context_json,
-            final_answer=final_answer,
-        )

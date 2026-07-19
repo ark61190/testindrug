@@ -41,6 +41,22 @@ class CountingRegistry:
         return []
 
 
+class PharmacyChangeRegistry(CountingRegistry):
+    def names(self):
+        return ["search_drugs", "find_pharmacy", "check_drug_coverage"]
+
+    def list_definitions(self):
+        self.list_definition_calls += 1
+        return [
+            {"name": name, "description": name, "inputSchema": {"type": "object"}}
+            for name in self.names()
+        ]
+
+    def capabilities(self):
+        self.capability_calls += 1
+        return [ToolCapability(name=name, description=name) for name in self.names()]
+
+
 class OptionsRegistry(CountingRegistry):
     def invoke_many(self, calls):
         self.invoked_calls.extend(calls)
@@ -108,6 +124,29 @@ class PlaceholderToolPlanner:
                             "args": {
                                 "name": "${session.drugName}",
                                 "serviceType": "${serviceType}",
+                            },
+                        }
+                    ],
+                    "done": True,
+                }
+            )
+        )
+
+
+class StaleCoveragePlanner:
+    def forward(self, intent, context_json, capabilities_json):
+        return _prediction(
+            tool_plan_json=json.dumps(
+                {
+                    "calls": [
+                        {
+                            "tool": "check_drug_coverage",
+                            "args": {
+                                "drugId": "00003-0893-21",
+                                "planCode": "EAKS0CCBR",
+                                "year": "2026",
+                                "serviceType": "U65",
+                                "pharmacyNpi": "1043320740",
                             },
                         }
                     ],
@@ -213,6 +252,43 @@ def test_tool_argument_placeholders_resolve_from_session_without_execution_plann
         {"tool": "search_drugs", "args": {"name": "Adderall", "serviceType": "U65"}}
     ]
     assert registry.invoked_calls == state["selected_tool_calls"]
+
+
+def test_new_drug_different_pharmacy_blocks_stale_coverage_and_searches_drug(monkeypatch):
+    monkeypatch.delenv("DSPY_EXECUTION_PLANNER_ENABLED", raising=False)
+    get_settings.cache_clear()
+
+    registry = PharmacyChangeRegistry()
+    workflow = DSPyAgenticWorkflow(
+        registry=registry,
+        intent_parser=StaticIntent(),
+        tool_planner=StaleCoveragePlanner(),
+        response_synthesizer=StaticResponse(),
+        max_tool_rounds=1,
+    )
+
+    state = workflow.invoke(
+        {
+            "question": "check for adderal at different pharmacy",
+            "session_context": {
+                "serviceType": "U65",
+                "year": "2026",
+                "planCode": "EAKS0CCBR",
+                "drugId": "00003-0893-21",
+                "drugName": "ELIQUIS",
+                "pharmacyNpi": "1043320740",
+            },
+        }
+    )
+
+    assert state["selected_tool_calls"] == [
+        {"tool": "search_drugs", "args": {"name": "adderal", "serviceType": "U65"}}
+    ]
+    assert registry.invoked_calls == state["selected_tool_calls"]
+    assert "drugId" not in state["session_context"]
+    assert "pharmacyNpi" not in state["session_context"]
+    assert state["session_context"]["previousDrugId"] == "00003-0893-21"
+    assert state["session_context"]["previousPharmacyNpi"] == "1043320740"
 
 
 def test_all_tool_response_options_remain_available(monkeypatch):

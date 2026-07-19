@@ -2,20 +2,18 @@
 
 ## Purpose
 
-This guide explains how DSPy, LLMs, AWS Bedrock, LangChain, MCP, Java REST APIs, and the plain chat UI fit together in the Drug Formulary Chat Agent.
+This guide explains how DSPy, LLMs, AWS Bedrock, MCP, Java REST APIs, and the plain chat UI fit together in the Drug Formulary Chat Agent.
 
 ## DSPy
 
-DSPy is the primary reasoning layer. It is used for structured reasoning, prompt optimization, signatures, modules, intent parsing, entity extraction, clarification planning, MCP tool planning, response synthesis, and evaluation.
+DSPy is the primary reasoning layer. It is used for structured reasoning, signatures, modules, intent parsing, MCP tool planning, optional execution-plan refinement, response synthesis, and evaluation.
 
 Key modules:
 
 - `IntentParser`: determines whether the user asks about coverage, pricing, restrictions, alternatives, prior authorization, plan comparison, or general formulary help.
-- `EntityExtractor`: extracts drug names, U65/O65 service type, year, ZIP, radius, plan hints, and flags such as pricing or alternatives requested.
-- `ClarificationPlanner`: determines missing required fields and asks focused follow-up questions.
+- `ContextBuilderProgram`: optionally compresses the current turn context when enabled.
 - `ToolPlanner`: chooses MCP capabilities from discovered tool metadata.
 - `ToolExecutionPlanner`: optional deeper DSPy pass for executable tool-call refinement when enabled.
-- `CoverageReasoner`: interprets coverage tool output.
 - `ResponseSynthesizer`: produces grounded human-readable and structured responses.
 
 DSPy programs live in `app/dspy_programs/`. Legacy deterministic compatibility modules have been removed from the production path.
@@ -43,13 +41,9 @@ Configuration:
 
 Future Bedrock models should be added through configuration and provider abstractions, not scattered through business logic.
 
-## LangChain
-
-LangChain is used only where useful for tool wrappers, MCP integration, and agent plumbing. It should not contain business logic. DSPy owns reasoning; deterministic code is limited to transport validation, schema validation, security policy, error handling, and context merging.
-
 ## MCP
 
-MCP is the tool layer between the AI agent and backend formulary systems. The agent discovers tools from the MCP server and invokes them through the registry.
+MCP is the tool layer between the AI agent and backend formulary systems. The agent discovers tools from the MCP server and invokes them directly through the registry.
 
 Core files:
 

@@ -30,6 +30,9 @@ Key MCP improvements in `DrugFormularyMCPServer.java`:
 - Drug, plan, and pharmacy tools return all selectable `responseOptions`; the
   agent can still compact context for the LLM, but it must retain every option
   in session memory so later user selections such as "option 28" work.
+- Context-only session helpers and ZIP-guess confirmation helpers are not
+  advertised; the Python sub-agent owns conversation/session state and asks for
+  a 5-digit ZIP directly when needed.
 - `find_pharmacy.radius` is typed as an integer with bounds.
 - `check_drug_coverage` declares conditional U65 `pharmacyNpi` requirements.
 - O65 default pharmacy NPI is configurable with
@@ -66,7 +69,7 @@ curl http://localhost:8080/prime-drug-rest-api/mcp/health
 curl http://localhost:8080/prime-drug-rest-api/mcp/tools/list
 curl -X POST http://localhost:8080/prime-drug-rest-api/mcp/tools/call \
   -H 'Content-Type: application/json' \
-  -d '{"name":"start_session","arguments":{"serviceType":"U65"}}'
+  -d '{"name":"validate_coverage_readiness","arguments":{"serviceType":"U65","drugId":"57844-0105-01","planCode":"EAKTQCCBR","pharmacyNpi":"1596487235"}}'
 ```
 
 Python agent config:

@@ -14,9 +14,6 @@ dependencies = [
     "requests>=2.32.0",
     "dspy-ai>=2.4.17",
     "httpx>=0.27.0",
-    "langchain>=1.2.15",
-    "langchain-core>=1.2.15",
-    "langchain-aws>=1.4.3",
 ]
 
 [dependency-groups]

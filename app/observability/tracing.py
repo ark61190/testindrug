@@ -40,7 +40,7 @@ class AgentTracer:
     Minimal tracer with optional LangSmith-aware logging hooks.
 
     This does not require LangSmith at import time. When LANGSMITH_TRACING=true,
-    the trace id is included in logs so LangChain/LangSmith integrations can
+    the trace id is included in logs so external tracing integrations can
     correlate the same request if configured by the deployment.
     """
 
@@ -86,4 +86,3 @@ def get_tracer() -> AgentTracer:
     """Return the process-level tracer."""
 
     return _TRACER
-

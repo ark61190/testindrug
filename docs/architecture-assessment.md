@@ -55,7 +55,7 @@ flowchart TD
   and session-state translation.
 - Formulary domain: `app/domains/formulary/policy.py` for drug/plan/pharmacy
   context updates, option history, and result compaction.
-- DSPy: `app/dspy_programs/signatures.py`, `app/dspy_programs/modules.py`, and `app/dspy_programs/optimizers.py`.
+- DSPy: `app/dspy_programs/signatures.py` and `app/dspy_programs/modules.py`.
 - Bedrock: `app/llm/bedrock.py` and the provider factory under `app/llm/`.
 - MCP tools: `app/mcp_client.py` and `app/tools/registry.py`.
 - Tests: `tests/test_api.py`, `tests/test_full_conversation_simulation.py`, and `tests/test_formulary_chat_scenarios.py`.
@@ -287,7 +287,6 @@ prime-drug-agent/
     dspy_programs/
       signatures.py
       modules.py
-      optimizers.py
       evaluators.py
       compiled/
     llm/
@@ -349,7 +348,7 @@ prime-drug-agent/
 
 ### Phase 4 - DSPy Reasoning Upgrade
 
-1. Keep DSPy signatures, modules, and optimizers centralized under `app/dspy_programs/`.
+1. Keep DSPy signatures and modules centralized under `app/dspy_programs/`.
 2. Keep tool planning driven by registry-provided MCP capability metadata.
 3. Add curated scenario examples and compile optimized DSPy programs.
 4. Use deterministic code only for transport validation, schema validation, security policy, and context merging.
@@ -369,12 +368,7 @@ The DSPy layer should be organized as reusable programs:
 - `IntentProgram`: classifies high-level user intent.
 - `ContextBuilderProgram`: merges session, memory, RAG snippets, and current message.
 - `ToolPlannerProgram`: selects MCP capabilities from registry metadata.
-- `CoverageAnalysisProgram`: interprets coverage tool outputs.
-- `AlternativeRecommendationProgram`: identifies covered alternatives without clinical recommendations.
-- `PlanComparisonProgram`: compares plans using MCP and RAG facts.
-- `ClinicalBoundaryProgram`: blocks medical advice requests.
 - `ResponseProgram`: generates grounded final responses with citations.
-- `FollowUpProgram`: proposes next best actions.
 
 Tool selection strategy:
 

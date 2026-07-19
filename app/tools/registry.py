@@ -15,7 +15,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.mcp_client import MCPLangChainTool, get_mcp_client
+from app.mcp_client import get_mcp_client
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -53,7 +53,6 @@ class ToolRegistry:
     """Singleton tool registry."""
 
     _instance: "ToolRegistry | None" = None
-    _lc_tools: dict[str, MCPLangChainTool] = {}
     _tool_defs: list[dict[str, Any]] = []
     _tool_defs_by_name: dict[str, dict[str, Any]] = {}
     _degraded: bool = False
@@ -62,7 +61,6 @@ class ToolRegistry:
     def __new__(cls) -> "ToolRegistry":
         if cls._instance is None:
             cls._instance = super().__new__(cls)
-            cls._instance._lc_tools = {}
             cls._instance._tool_defs = []
             cls._instance._tool_defs_by_name = {}
             cls._instance._degraded = False
@@ -74,17 +72,13 @@ class ToolRegistry:
             self.bootstrap()
 
     def bootstrap(self, *, force: bool = False) -> None:
-        """Discover all tools from the MCP server and cache as LangChain tools."""
+        """Discover all tools from the MCP server and cache their definitions."""
         if self._tool_defs and not force:
             return
 
         try:
             client = get_mcp_client()
             self._set_tool_definitions(_enhance_tool_definitions(client.tool_definitions()))
-            self._lc_tools = {
-                tool_def["name"]: MCPLangChainTool(client=client, tool_def=tool_def)
-                for tool_def in self._tool_defs
-            }
             self._degraded = False
             self._last_discovered_at = time.time()
             logger.info(
@@ -97,7 +91,6 @@ class ToolRegistry:
             if settings.mcp_discovery_required:
                 raise
             self._set_tool_definitions(_enhance_tool_definitions(_fallback_tool_definitions()))
-            self._lc_tools = {}
             self._degraded = True
             self._last_discovered_at = time.time()
             logger.warning(
@@ -112,32 +105,6 @@ class ToolRegistry:
             for tool_def in tool_defs
             if tool_def.get("name")
         }
-
-    # ------------------------------------------------------------------
-    # Registration (no-op — tools come from MCP server discovery)
-    # ------------------------------------------------------------------
-
-    def register_all(self, tools: list) -> None:
-        logger.debug("register_all: ignored — tools are discovered from MCP server")
-
-    # ------------------------------------------------------------------
-    # Lookup
-    # ------------------------------------------------------------------
-
-    def get(self, name: str) -> MCPLangChainTool:
-        self._ensure()
-        tool = self._lc_tools.get(name)
-        if tool is None:
-            raise KeyError(f"Unknown tool: '{name}'. Available: {list(self._lc_tools)}")
-        return tool
-
-    def langchain_tools(self) -> list[MCPLangChainTool]:
-        self._ensure()
-        return list(self._lc_tools.values())
-
-    def all_tools(self) -> list[MCPLangChainTool]:
-        self._ensure()
-        return list(self._lc_tools.values())
 
     def list_definitions(self) -> list[dict[str, Any]]:
         self._ensure()
@@ -425,25 +392,8 @@ class ToolRegistry:
 
         Production tool execution still requires a healthy MCP server.
         """
-        if name == "start_session":
-            service_type = str(args.get("serviceType", "")).upper()
-            if service_type not in {"U65", "O65"}:
-                raise ValueError("serviceType must be 'U65' or 'O65'")
-            return {
-                "sessionStarted": True,
-                "serviceType": service_type,
-                "message": f"Started {service_type} formulary session.",
-                "agent": {
-                    "contractVersion": AGENT_CONTRACT_VERSION,
-                    "tool": "start_session",
-                    "status": "context_ready",
-                    "summary": f"{service_type} formulary context is ready.",
-                    "selectionRequired": False,
-                    "contextUpdates": {"serviceType": service_type},
-                    "responseOptions": [],
-                    "nextActions": [],
-                },
-            }
+        if name == "validate_coverage_readiness":
+            return _fallback_validate_coverage_readiness(args)
         raise RuntimeError(
             f"MCP server is unavailable; fallback execution is not implemented for '{name}'."
         )
@@ -453,16 +403,6 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
     """Fallback metadata used only when MCP discovery is unavailable."""
 
     return [
-        {
-            "name": "start_session",
-            "description": "Start a U65 or O65 drug formulary session.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {"serviceType": _SERVICE_TYPE_SCHEMA},
-                "required": ["serviceType"],
-            },
-        },
         {
             "name": "find_pharmacy",
             "description": "Find nearby pharmacies by ZIP code and radius.",
@@ -524,7 +464,77 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
                 ],
             },
         },
+        {
+            "name": "validate_coverage_readiness",
+            "description": "Validate required coverage fields before invoking coverage.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "serviceType": _SERVICE_TYPE_SCHEMA,
+                    "drugId": {"type": "string"},
+                    "planCode": {"type": "string"},
+                    "pharmacyNpi": {"type": "string"},
+                },
+                "required": ["serviceType"],
+            },
+        },
     ]
+
+
+def _fallback_validate_coverage_readiness(args: dict[str, Any]) -> dict[str, Any]:
+    service_type = str(args.get("serviceType", "")).upper()
+    if service_type not in {"U65", "O65"}:
+        raise ValueError("serviceType must be 'U65' or 'O65'")
+
+    drug_confirmed = bool(str(args.get("drugId") or "").strip())
+    plan_confirmed = bool(str(args.get("planCode") or "").strip())
+    pharmacy_confirmed = service_type == "O65" or bool(
+        str(args.get("pharmacyNpi") or "").strip()
+    )
+    ready = drug_confirmed and plan_confirmed and pharmacy_confirmed
+
+    missing = []
+    if not drug_confirmed:
+        missing.append("drugId")
+    if not plan_confirmed:
+        missing.append("planCode")
+    if service_type == "U65" and not pharmacy_confirmed:
+        missing.append("pharmacyNpi")
+
+    return {
+        "ready": ready,
+        "serviceType": service_type,
+        "drugUserConfirmed": drug_confirmed,
+        "planUserConfirmed": plan_confirmed,
+        "pharmacyUserConfirmed": pharmacy_confirmed,
+        "missing": missing,
+        "nextAction": "check_drug_coverage" if ready else _next_readiness_action(missing),
+        "agent": {
+            "contractVersion": AGENT_CONTRACT_VERSION,
+            "tool": "validate_coverage_readiness",
+            "status": "ready" if ready else "not_ready",
+            "summary": (
+                "All required fields are present."
+                if ready
+                else f"Missing required fields: {', '.join(missing)}."
+            ),
+            "selectionRequired": False,
+            "contextUpdates": {},
+            "responseOptions": [],
+            "nextActions": [],
+        },
+    }
+
+
+def _next_readiness_action(missing: list[str]) -> str:
+    if "drugId" in missing:
+        return "search_drugs"
+    if "planCode" in missing:
+        return "get_plans"
+    if "pharmacyNpi" in missing:
+        return "find_pharmacy"
+    return "check_drug_coverage"
 
 
 def _missing_conditional_required(schema: dict[str, Any], args: dict[str, Any]) -> list[str]:
@@ -664,45 +674,6 @@ _SERVICE_TYPE_SCHEMA = {
 
 
 _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
-    "start_session": {
-        "description": (
-            "Initialize or update formulary session context when the member's plan type is known. "
-            "Use this when the user states U65/Individual/Under-65 or O65/Medicare/Over-65, or when the "
-            "current session has no serviceType and the user chooses one. Returns plan-type-specific notes "
-            "and suggested next actions. If serviceType is unknown, ask a follow-up instead of calling."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["serviceType"],
-            "properties": {"serviceType": _SERVICE_TYPE_SCHEMA},
-        },
-        "outputSchema": {
-            "type": "object",
-            "properties": {
-                "serviceType": _SERVICE_TYPE_SCHEMA,
-                "planType": {"type": "string"},
-                "pricingNote": {"type": "string"},
-                "nextStep": {"type": "string"},
-                "flow": {"type": "array", "items": {"type": "string"}},
-                "agent": {"type": "object"},
-            },
-        },
-        "examples": [
-            {"user": "I have Medicare", "call": {"tool": "start_session", "args": {"serviceType": "O65"}}},
-            {"user": "Under 65 individual plan", "call": {"tool": "start_session", "args": {"serviceType": "U65"}}},
-        ],
-        "x-agent-hints": [
-            "Do not default serviceType from ambiguous language; ask U65 or O65.",
-            "After this call, continue planning from the returned context and user request.",
-        ],
-        "x-display": {
-            "response_options": [
-                {"label": "Individual / Under-65 (U65)", "value": "U65"},
-                {"label": "Medicare / Over-65 (O65)", "value": "O65"},
-            ]
-        },
-    },
     "find_pharmacy": {
         "description": (
             "Find pharmacies by ZIP code and radius for U65 pricing. Use only when serviceType is U65 and "
@@ -755,6 +726,8 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         "x-agent-hints": [
             "If the user gives only ZIP or only radius, ask for the missing field.",
             "For O65, do not call this tool.",
+            "If session_context.pharmacyChangeRequested=true, do not reuse previousPharmacyNpi; ask for a new ZIP/pharmacy or call find_pharmacy with the new ZIP.",
+            "If session_context.pendingPharmacyNames contains multiple pharmacy chains and a ZIP is known, call once per named pharmacy chain.",
         ],
         "x-display": {"option_source": "result.pharmacies", "option_label": "name + address", "option_value": "pharmacyNpi"},
     },
@@ -805,6 +778,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
         "x-agent-hints": [
             "For multi-drug requests, call once per drug name.",
             "If serviceType is unknown, ask for U65 or O65 before searching.",
+            "If session_context.pendingDrugNames is present and drugId is absent, call search_drugs once for each pending drug before any coverage call.",
         ],
         "x-display": {"option_source": "result.drugs", "option_label": "drugName + drugDescription", "option_value": "drugId|drugName"},
     },
@@ -921,6 +895,8 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "For O65, omit pharmacyNpi unless the server requires a configured default.",
             "Never call this with a drug name; use search_drugs first to resolve drugId.",
             "Never call this with a plan name; use get_plans first to resolve planCode.",
+            "When session_context.pharmacyChangeRequested=true, never call this with previousPharmacyNpi or with a blank pharmacyNpi for U65.",
+            "When session_context.pendingDrugNames is present, never call this with previousDrugId or any drugId that was not returned by search_drugs or selected from optionHistory.",
         ],
         "x-display": {
             "coverage_fields": [

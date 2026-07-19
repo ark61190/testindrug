@@ -14,7 +14,6 @@ from app.tools.registry import ToolCapability
 
 
 TOOLS = [
-    "start_session",
     "find_pharmacy",
     "search_drugs",
     "get_plans",
@@ -403,15 +402,6 @@ class MockFormularyRegistry:
         args = call.get("args", {})
         result = getattr(self, f"_tool_{tool}")(args)
         return {"tool": tool, "args": args, "result": result, "success": True}
-
-    def _tool_start_session(self, args: dict[str, Any]) -> dict[str, Any]:
-        service_type = str(args.get("serviceType", "")).upper()
-        return {
-            "serviceType": service_type,
-            "planType": "Individual / Under-65" if service_type == "U65" else "Medicare / Over-65",
-            "pricingNote": "Pricing is available for U65 plans." if service_type == "U65" else "Pricing is not available for Medicare plans.",
-            "agent": agent_envelope("start_session", "context_ready", context={"serviceType": service_type}),
-        }
 
     def _tool_search_drugs(self, args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("name", "")).lower()

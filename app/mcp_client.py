@@ -34,8 +34,6 @@ from functools import lru_cache
 from typing import Any
 
 import requests
-from langchain_core.tools import BaseTool
-from pydantic import BaseModel, ConfigDict, Field, create_model
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -53,50 +51,9 @@ _RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 _MCP_TOOLS_LIST_PATH = "/tools/list"
 _MCP_TOOLS_CALL_PATH = "/tools/call"
-_JSON_TYPE_MAP: dict[str, type] = {
-    "string": str,
-    "integer": int,
-    "number": float,
-    "boolean": bool,
-    "array": list,
-    "object": dict,
-}
-
 # MCP Server URLs:
 #   Direct : http://bclrsalappd1003:8080/prime-drug-rest-api/mcp
 #   Kong   : https://apidev.bcbsal.org/prime-drug/mcp
-
-
-# ---------------------------------------------------------------------------
-# LangChain tool wrapper — one instance per MCP-discovered tool
-# ---------------------------------------------------------------------------
-
-class _GenericArgs(BaseModel):
-    arguments: dict[str, Any] = Field(default_factory=dict)
-
-
-def _json_type_to_python(json_type: str) -> type:
-    return _JSON_TYPE_MAP.get(json_type, str)
-
-
-def _make_args_model(tool_name: str, input_schema: dict[str, Any]) -> type[BaseModel]:
-    props = input_schema.get("properties", {})
-    required = input_schema.get("required", [])
-    fields: dict[str, Any] = {}
-    for prop, schema in props.items():
-        if not isinstance(schema, dict):
-            continue
-        py_type = _json_type_to_python(schema.get("type", "string"))
-        description = schema.get("description", prop)
-        if prop in required:
-            fields[prop] = (py_type, Field(..., description=description))
-        else:
-            fields[prop] = (
-                py_type | None,
-                Field(default=schema.get("default"), description=description),
-            )
-    model_name = f"{tool_name.title().replace('_', '')}Args"
-    return create_model(model_name, **fields) if fields else _GenericArgs
 
 
 def _tools_from_discovery_body(body: Any) -> list[dict[str, Any]]:
@@ -107,33 +64,6 @@ def _tools_from_discovery_body(body: Any) -> list[dict[str, Any]]:
     else:
         tools = []
     return [tool for tool in tools if isinstance(tool, dict)]
-
-
-class MCPLangChainTool(BaseTool):
-    """LangChain BaseTool that forwards calls to one MCP server tool."""
-
-    name: str
-    description: str
-    args_schema: type[BaseModel] = _GenericArgs
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    def __init__(self, *, client: "MCPClient", tool_def: dict[str, Any], **kwargs: Any):
-        schema = tool_def.get("inputSchema") or tool_def.get("input_schema") or {}
-        super().__init__(
-            name=tool_def["name"],
-            description=tool_def.get("description", tool_def["name"]),
-            args_schema=_make_args_model(tool_def["name"], schema),
-            **kwargs,
-        )
-        object.__setattr__(self, "_mcp_client", client)
-
-    def _run(self, **kwargs: Any) -> dict[str, Any]:
-        client: MCPClient = object.__getattribute__(self, "_mcp_client")
-        return client.call_tool(self.name, kwargs)
-
-    async def _arun(self, **kwargs: Any) -> dict[str, Any]:
-        return self._run(**kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +99,6 @@ class MCPClient:
 
         self._session = self._build_session(settings.mcp_max_retries)
         self._tool_defs: list[dict[str, Any]] = []
-        self._lc_tools_cache: list[MCPLangChainTool] | None = None
 
         logger.info(
             "MCPClient initialised: base_url=%s  use_kong=%s  timeout=%s  retries=%s",
@@ -198,27 +127,12 @@ class MCPClient:
             raise MCPNetworkError(f"Failed to discover MCP tools from {url}: {exc}") from exc
 
         self._tool_defs = _tools_from_discovery_body(body)
-        self._lc_tools_cache = None
         logger.info(
             "[mcp_client] discovered %d tool(s): %s",
             len(self._tool_defs),
             [tool.get("name") for tool in self._tool_defs],
         )
         return self._tool_defs
-
-    def langchain_tools(self) -> list[MCPLangChainTool]:
-        """Return all MCP tools as LangChain BaseTool instances (cached)."""
-        if self._lc_tools_cache is not None:
-            return self._lc_tools_cache
-        self._lc_tools_cache = [
-            MCPLangChainTool(client=self, tool_def=td) for td in self.discover_tools()
-        ]
-        logger.info(
-            "[mcp_client] built %d LangChain tool(s): %s",
-            len(self._lc_tools_cache),
-            [tool.name for tool in self._lc_tools_cache],
-        )
-        return self._lc_tools_cache
 
     def tool_names(self) -> list[str]:
         return [t.get("name", "") for t in self.discover_tools()]

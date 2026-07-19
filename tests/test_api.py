@@ -50,7 +50,13 @@ class TestToolsListEndpoint:
         assert "tools" in data
         assert data["total"] == len(data["tools"])
         names = [t["name"] for t in data["tools"]]
-        for expected in ["start_session", "find_pharmacy", "search_drugs", "get_plans", "check_drug_coverage"]:
+        for expected in [
+            "find_pharmacy",
+            "search_drugs",
+            "get_plans",
+            "check_drug_coverage",
+            "validate_coverage_readiness",
+        ]:
             assert expected in names
 
     def test_tool_has_required_fields(self, client):
@@ -66,24 +72,47 @@ class TestToolsListEndpoint:
 # ---------------------------------------------------------------------------
 
 class TestToolsCallEndpoint:
-    def test_start_session_u65(self, client):
-        resp = client.post("/tools/call", json={"name": "start_session", "arguments": {"serviceType": "U65"}})
+    def test_validate_coverage_readiness_u65_ready(self, client):
+        resp = client.post(
+            "/tools/call",
+            json={
+                "name": "validate_coverage_readiness",
+                "arguments": {
+                    "serviceType": "U65",
+                    "drugId": "57844-0105-01",
+                    "planCode": "EAKTQCCBR",
+                    "pharmacyNpi": "1596487235",
+                },
+            },
+        )
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
-        assert data["result"]["serviceType"] == "U65"
+        assert data["result"]["ready"] is True
 
-    def test_start_session_o65(self, client):
-        resp = client.post("/tools/call", json={"name": "start_session", "arguments": {"serviceType": "O65"}})
+    def test_validate_coverage_readiness_o65_ready_without_pharmacy(self, client):
+        resp = client.post(
+            "/tools/call",
+            json={
+                "name": "validate_coverage_readiness",
+                "arguments": {
+                    "serviceType": "O65",
+                    "drugId": "00003-0893-21",
+                    "planCode": "D122Y59R",
+                },
+            },
+        )
         assert resp.status_code == 200
-        assert resp.json()["result"]["serviceType"] == "O65"
+        data = resp.json()
+        assert data["success"] is True
+        assert data["result"]["ready"] is True
 
     def test_unknown_tool_returns_404(self, client):
         resp = client.post("/tools/call", json={"name": "does_not_exist", "arguments": {}})
         assert resp.status_code == 404
 
     def test_missing_required_arg_returns_422(self, client):
-        resp = client.post("/tools/call", json={"name": "start_session", "arguments": {}})
+        resp = client.post("/tools/call", json={"name": "validate_coverage_readiness", "arguments": {}})
         assert resp.status_code == 422
 
     def test_conditional_u65_pharmacy_npi_required(self):
@@ -267,17 +296,18 @@ class TestChatEndpoint:
         assert session["lastToolNames"] == ["find_pharmacy"]
 
     def test_agent_option_history_groups_options_by_source_tool(self):
-        from app.agent.agentic_workflow import _merge_option_history
+        from app.domains.formulary.policy import FormularyDomainPolicy
 
         ctx = {}
-        _merge_option_history(
+        policy = FormularyDomainPolicy()
+        policy.merge_response_options(
             ctx,
             [
                 {"label": "Adderall Oral Tablet 10 MG", "value": "57844-0110-01", "sourceTool": "search_drugs"},
                 {"label": "COSTCO PHARMACY", "value": "1043320740", "sourceTool": "find_pharmacy"},
             ],
         )
-        _merge_option_history(
+        policy.merge_response_options(
             ctx,
             [
                 {"label": "Blue Value Gold", "value": "EAKS0CCBR", "sourceTool": "get_plans"},

@@ -40,6 +40,284 @@ def test_formulary_policy_merges_option_history_by_source_tool():
     assert ctx["optionHistory"]["get_plans"][0]["value"] == "EAKS0CCBR"
 
 
+def test_formulary_policy_resets_new_drug_different_pharmacy_context():
+    policy = FormularyDomainPolicy()
+    ctx = {
+        "serviceType": "U65",
+        "year": "2026",
+        "planCode": "EAKS0CCBR",
+        "drugId": "00003-0893-21",
+        "drugName": "ELIQUIS",
+        "drugDescription": "Eliquis Oral Tablet 5 MG",
+        "pharmacyNpi": "1043320740",
+        "pharmacyName": "COSTCO PHARMACY",
+        "pharmacyUserConfirmed": True,
+        "optionHistory": {
+            "search_drugs": [{"label": "Eliquis Oral Tablet 5 MG", "value": "00003-0893-21"}],
+            "find_pharmacy": [{"label": "COSTCO PHARMACY", "value": "1043320740"}],
+            "get_plans": [{"label": "Blue Value Gold", "value": "EAKS0CCBR"}],
+        },
+    }
+
+    prepared = policy.prepare_turn_context(
+        message="check for adderal at different pharmacy",
+        session_context=ctx,
+    )
+
+    assert prepared["pendingDrugName"] == "adderal"
+    assert prepared["pharmacyChangeRequested"] is True
+    assert prepared["previousDrugId"] == "00003-0893-21"
+    assert prepared["previousPharmacyNpi"] == "1043320740"
+    assert "drugId" not in prepared
+    assert "pharmacyNpi" not in prepared
+    assert set(prepared["optionHistory"]) == {"get_plans"}
+    assert prepared["planCode"] == "EAKS0CCBR"
+
+
+def test_formulary_policy_replaces_stale_coverage_with_drug_search():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="check for adderal at different pharmacy",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+            "drugId": "00003-0893-21",
+            "drugName": "ELIQUIS",
+            "pharmacyNpi": "1043320740",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [
+            {
+                "tool": "check_drug_coverage",
+                "args": {
+                    "drugId": "00003-0893-21",
+                    "planCode": "EAKS0CCBR",
+                    "year": "2026",
+                    "serviceType": "U65",
+                    "pharmacyNpi": "1043320740",
+                },
+            }
+        ],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "adderal", "serviceType": "U65"}}
+    ]
+
+
+def test_formulary_policy_searches_single_drug_without_zip_and_blocks_coverage():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="Is Eliquis covered?",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [
+            {
+                "tool": "check_drug_coverage",
+                "args": {
+                    "drugId": "made-up-drug",
+                    "planCode": "EAKS0CCBR",
+                    "year": "2026",
+                    "serviceType": "U65",
+                    "pharmacyNpi": "made-up-npi",
+                },
+            }
+        ],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingDrugNames"] == ["eliquis"]
+    assert "pendingPharmacyZipCode" not in session_context
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "eliquis", "serviceType": "U65"}}
+    ]
+
+
+def test_formulary_policy_searches_multiple_drugs_without_zip():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="check Lipitor and Metformin costs",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingDrugNames"] == ["lipitor", "metformin"]
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "lipitor", "serviceType": "U65"}},
+        {"tool": "search_drugs", "args": {"name": "metformin", "serviceType": "U65"}},
+    ]
+
+
+def test_formulary_policy_searches_drugs_and_named_pharmacies_with_zip():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="check Lipitor 10 mg and Metformin 500 mg at CVS and Walgreens zip 35124",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingDrugNames"] == ["lipitor", "metformin"]
+    assert session_context["pendingPharmacyZipCode"] == "35124"
+    assert session_context["pendingPharmacyNames"] == ["CVS", "Walgreens"]
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "lipitor", "serviceType": "U65"}},
+        {"tool": "search_drugs", "args": {"name": "metformin", "serviceType": "U65"}},
+        {
+            "tool": "find_pharmacy",
+            "args": {"zipCode": "35124", "radius": 5, "pharmacyName": "CVS"},
+        },
+        {
+            "tool": "find_pharmacy",
+            "args": {"zipCode": "35124", "radius": 5, "pharmacyName": "Walgreens"},
+        },
+    ]
+
+
+def test_formulary_policy_supports_look_for_without_misreading_option_selection():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="look for Ozempic near 35209",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingDrugNames"] == ["ozempic"]
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "ozempic", "serviceType": "U65"}},
+        {"tool": "find_pharmacy", "args": {"zipCode": "35209", "radius": 5}},
+    ]
+
+    selection_context = policy.prepare_turn_context(
+        message="I want to look for option 1",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "drugId": "57844-0110-01",
+            "drugName": "ADDERALL",
+        },
+    )
+
+    assert "pendingDrugNames" not in selection_context
+    assert selection_context["drugId"] == "57844-0110-01"
+
+
+def test_formulary_policy_blocks_coverage_while_pharmacy_lookup_runs():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="use CVS near 35244",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+            "drugId": "57844-0110-01",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [
+            {
+                "tool": "check_drug_coverage",
+                "args": {
+                    "drugId": "57844-0110-01",
+                    "planCode": "EAKS0CCBR",
+                    "year": "2026",
+                    "serviceType": "U65",
+                    "pharmacyNpi": "1234567890",
+                },
+            }
+        ],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert adjusted == [
+        {
+            "tool": "find_pharmacy",
+            "args": {"zipCode": "35244", "radius": 5, "pharmacyName": "CVS"},
+        }
+    ]
+
+
+def test_formulary_policy_mid_session_new_drug_keeps_confirmed_pharmacy():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="now check metformin",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+            "drugId": "00003-0893-21",
+            "drugName": "ELIQUIS",
+            "pharmacyNpi": "1043320740",
+            "pharmacyName": "COSTCO PHARMACY",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [
+            {
+                "tool": "check_drug_coverage",
+                "args": {
+                    "drugId": "00003-0893-21",
+                    "planCode": "EAKS0CCBR",
+                    "year": "2026",
+                    "serviceType": "U65",
+                    "pharmacyNpi": "1043320740",
+                },
+            }
+        ],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingDrugNames"] == ["metformin"]
+    assert session_context["previousDrugId"] == "00003-0893-21"
+    assert session_context["pharmacyNpi"] == "1043320740"
+    assert "drugId" not in session_context
+    assert adjusted == [
+        {"tool": "search_drugs", "args": {"name": "metformin", "serviceType": "U65"}}
+    ]
+
+
 def test_session_state_helpers_do_not_encode_chat_ui_flow():
     state = build_initial_state("hello", {"serviceType": "U65"})
     session = {}

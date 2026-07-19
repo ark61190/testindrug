@@ -96,7 +96,6 @@ class Settings:
         # Max retry attempts on transient HTTP errors (5xx, timeouts).
         self.mcp_max_retries: int = _env_int("MCP_MAX_RETRIES", 3)
         self.mcp_discovery_required: bool = _env_bool("MCP_DISCOVERY_REQUIRED")
-        self.tool_start_session: str = os.getenv("TOOL_START_SESSION", "start_session")
         self.tool_search_drugs: str = os.getenv("TOOL_SEARCH_DRUGS", "search_drugs")
         self.tool_get_plans: str = os.getenv("TOOL_GET_PLANS", "get_plans")
         self.tool_find_pharmacy: str = os.getenv("TOOL_FIND_PHARMACY", "find_pharmacy")

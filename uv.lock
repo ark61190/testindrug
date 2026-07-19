@@ -858,18 +858,6 @@ wheels = [
 ]
 
 [[package]]
-name = "jsonpatch"
-version = "1.33"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "jsonpointer" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/jsonpatch/1.33/jsonpatch-1.33.tar.gz", hash = "sha256:9fcd4009c41e6d12348b4a0ff2563ba56a2923a7dfee731d004e212e1ee5030c" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/jsonpatch/1.33/jsonpatch-1.33-py2.py3-none-any.whl", hash = "sha256:0ae28c0cd062bbd8b8ecc26d7d164fbbea9652a1a3693f3b956c1eae5145dade" },
-]
-
-[[package]]
 name = "jsonpointer"
 version = "3.1.1"
 source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
@@ -903,143 +891,6 @@ dependencies = [
 sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/jsonschema-specifications/2025.9.1/jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d" }
 wheels = [
     { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/jsonschema-specifications/2025.9.1/jsonschema_specifications-2025.9.1-py3-none-any.whl", hash = "sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe" },
-]
-
-[[package]]
-name = "langchain"
-version = "1.3.2"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "langgraph" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain/1.3.2/langchain-1.3.2.tar.gz", hash = "sha256:ffd5f204a46b5fa1a38bf89ba3b45ca0902c02d18fa7d2a2eaeaeb1f5bf19d0a" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain/1.3.2/langchain-1.3.2-py3-none-any.whl", hash = "sha256:900f6b3f4ee08b9ba3cdbe667dbf42525bd6f66a4a07a7f1db26262673e41ed6" },
-]
-
-[[package]]
-name = "langchain-aws"
-version = "1.5.0"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "boto3" },
-    { name = "langchain-core" },
-    { name = "numpy" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain-aws/1.5.0/langchain_aws-1.5.0.tar.gz", hash = "sha256:b5e2b0a34704837f911182774ce1b7c709fbd2dbdea1e9ef7ee7e00b247084f0" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain-aws/1.5.0/langchain_aws-1.5.0-py3-none-any.whl", hash = "sha256:c15177686393d0e0f5e86333ae9fb7980119220878590dbd5845efe020fe1c72" },
-]
-
-[[package]]
-name = "langchain-core"
-version = "1.4.0"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "jsonpatch" },
-    { name = "langchain-protocol" },
-    { name = "langsmith" },
-    { name = "packaging" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
-    { name = "tenacity" },
-    { name = "typing-extensions" },
-    { name = "uuid-utils" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain-core/1.4.0/langchain_core-1.4.0.tar.gz", hash = "sha256:1dc341eed802ed9c117c0df3923c991e5e9e226571e5725c194eeb5bd93d1a7f" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain-core/1.4.0/langchain_core-1.4.0-py3-none-any.whl", hash = "sha256:23cbbdb46e38ddd1dd5247e6167e96013eae74bea4c5949c550809970a9e565c" },
-]
-
-[[package]]
-name = "langchain-protocol"
-version = "0.0.15"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain-protocol/0.0.15/langchain_protocol-0.0.15.tar.gz", hash = "sha256:9ab2d11ee73944754f10e037e717098d3a6796f0e58afa9cadda6154e7655ade" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langchain-protocol/0.0.15/langchain_protocol-0.0.15-py3-none-any.whl", hash = "sha256:461eb794358f83d5e42635a5797799ffec7b4702314e34edf73ac21e75d3ef79" },
-]
-
-[[package]]
-name = "langgraph"
-version = "1.2.2"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "langgraph-checkpoint" },
-    { name = "langgraph-prebuilt" },
-    { name = "langgraph-sdk" },
-    { name = "pydantic" },
-    { name = "xxhash" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph/1.2.2/langgraph-1.2.2.tar.gz", hash = "sha256:f54a98458976b3ff0774683867df125fb52d8dbedeb2441d0b0656a51331cee5" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph/1.2.2/langgraph-1.2.2-py3-none-any.whl", hash = "sha256:0a851bf4ba5939c5474a2fd57e6b439b5315283e254e42943bd392c2d71a5e03" },
-]
-
-[[package]]
-name = "langgraph-checkpoint"
-version = "4.1.1"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "ormsgpack" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph-checkpoint/4.1.1/langgraph_checkpoint-4.1.1.tar.gz", hash = "sha256:6c2bdb530c91f91d7d9c1bd100925d0fc4f498d418c17f3587d1526279482a25" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph-checkpoint/4.1.1/langgraph_checkpoint-4.1.1-py3-none-any.whl", hash = "sha256:25d29144b082827218e7bc3f1e9b0566a4bb007895cd6cc26f66a8428739f56e" },
-]
-
-[[package]]
-name = "langgraph-prebuilt"
-version = "1.1.0"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "langgraph-checkpoint" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph-prebuilt/1.1.0/langgraph_prebuilt-1.1.0.tar.gz", hash = "sha256:3c579cf6eed2d17f9c157c2d0fcaddcd8688524e7022d3b22b37a3bf4589d528" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph-prebuilt/1.1.0/langgraph_prebuilt-1.1.0-py3-none-any.whl", hash = "sha256:51e311747d755b751d5c6b39b0c1446124d3a7643d2515017e6714b323508fc9" },
-]
-
-[[package]]
-name = "langgraph-sdk"
-version = "0.3.15"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "httpx" },
-    { name = "orjson" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph-sdk/0.3.15/langgraph_sdk-0.3.15.tar.gz", hash = "sha256:29e805003d2c6e296823dd71992610976fd0428cefaa8b3304fd91f2247037de" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langgraph-sdk/0.3.15/langgraph_sdk-0.3.15-py3-none-any.whl", hash = "sha256:3838773acf7456d158165385d49f48f1e856f28b56ccd99ea139a8f27004815d" },
-]
-
-[[package]]
-name = "langsmith"
-version = "0.8.5"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-dependencies = [
-    { name = "httpx" },
-    { name = "orjson", marker = "platform_python_implementation != 'PyPy'" },
-    { name = "packaging" },
-    { name = "pydantic" },
-    { name = "requests" },
-    { name = "requests-toolbelt" },
-    { name = "uuid-utils" },
-    { name = "xxhash" },
-    { name = "zstandard" },
-]
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langsmith/0.8.5/langsmith-0.8.5.tar.gz", hash = "sha256:3615243d99c12f4047f13042bdc05a373dce232d106a6511b3ca7b48c5af1c2c" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/langsmith/0.8.5/langsmith-0.8.5-py3-none-any.whl", hash = "sha256:efc779f9d450dcaf9d97bc8894f4926276509d6e730e05289af9a64debce06ae" },
 ]
 
 [[package]]
@@ -1327,36 +1178,6 @@ wheels = [
 ]
 
 [[package]]
-name = "ormsgpack"
-version = "1.12.2"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2.tar.gz", hash = "sha256:944a2233640273bee67521795a73cf1e959538e0dfb7ac635505010455e53b33" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:5ea60cb5f210b1cfbad8c002948d73447508e629ec375acb82910e3efa8ff355" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:f3601f19afdbea273ed70b06495e5794606a8b690a568d6c996a90d7255e51c1" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:29a9f17a3dac6054c0dce7925e0f4995c727f7c41859adf9b5572180f640d172" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:39c1bd2092880e413902910388be8715f70b9f15f20779d44e673033a6146f2d" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:50b7249244382209877deedeee838aef1542f3d0fc28b8fe71ca9d7e1896a0d7" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-musllinux_1_2_armv7l.whl", hash = "sha256:5af04800d844451cf102a59c74a841324868d3f1625c296a06cc655c542a6685" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:cec70477d4371cd524534cd16472d8b9cc187e0e3043a8790545a9a9b296c258" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-win_amd64.whl", hash = "sha256:21f4276caca5c03a818041d637e4019bc84f9d6ca8baa5ea03e5cc8bf56140e9" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp313-cp313-win_arm64.whl", hash = "sha256:baca4b6773d20a82e36d6fd25f341064244f9f86a13dead95dd7d7f996f51709" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:bc68dd5915f4acf66ff2010ee47c8906dc1cf07399b16f4089f8c71733f6e36c" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:46d084427b4132553940070ad95107266656cb646ea9da4975f85cb1a6676553" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:c010da16235806cf1d7bc4c96bf286bfa91c686853395a299b3ddb49499a3e13" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:18867233df592c997154ff942a6503df274b5ac1765215bceba7a231bea2745d" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:b009049086ddc6b8f80c76b3955df1aa22a5fbd7673c525cd63bf91f23122ede" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:1dcc17d92b6390d4f18f937cf0b99054824a7815818012ddca925d6e01c2e49e" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:f04b5e896d510b07c0ad733d7fce2d44b260c5e6c402d272128f8941984e4285" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-win_amd64.whl", hash = "sha256:ae3aba7eed4ca7cb79fd3436eddd29140f17ea254b91604aa1eb19bfcedb990f" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314-win_arm64.whl", hash = "sha256:118576ea6006893aea811b17429bfc561b4778fad393f5f538c84af70b01260c" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314t-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:7121b3d355d3858781dc40dafe25a32ff8a8242b9d80c692fd548a4b1f7fd3c8" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:4ee766d2e78251b7a63daf1cddfac36a73562d3ddef68cacfb41b2af64698033" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:292410a7d23de9b40444636b9b8f1e4e4b814af7f1ef476e44887e52a123f09d" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/ormsgpack/1.12.2/ormsgpack-1.12.2-cp314-cp314t-win_amd64.whl", hash = "sha256:837dd316584485b72ef451d08dd3e96c4a11d12e4963aedb40e08f89685d8ec2" },
-]
-
-[[package]]
 name = "packaging"
 version = "26.2"
 source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
@@ -1383,9 +1204,6 @@ dependencies = [
     { name = "dspy-ai" },
     { name = "fastapi", extra = ["standard"] },
     { name = "httpx" },
-    { name = "langchain" },
-    { name = "langchain-aws" },
-    { name = "langchain-core" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "requests" },
@@ -1406,9 +1224,6 @@ requires-dist = [
     { name = "dspy-ai", specifier = ">=2.4.17" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "langchain", specifier = ">=1.2.15" },
-    { name = "langchain-aws", specifier = ">=1.4.3" },
-    { name = "langchain-core", specifier = ">=1.2.15" },
     { name = "pydantic", specifier = ">=2.8.0" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "requests", specifier = ">=2.32.0" },
@@ -2171,70 +1986,6 @@ source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/
 sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/urllib3/2.7.0/urllib3-2.7.0.tar.gz", hash = "sha256:231e0ec3b63ceb14667c67be60f2f2c40a518cb38b03af60abc813da26505f4c" }
 wheels = [
     { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/urllib3/2.7.0/urllib3-2.7.0-py3-none-any.whl", hash = "sha256:9fb4c81ebbb1ce9531cce37674bbc6f1360472bc18ca9a553ede278ef7276897" },
-]
-
-[[package]]
-name = "uuid-utils"
-version = "0.16.0"
-source = { registry = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/simple" }
-sdist = { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0.tar.gz", hash = "sha256:d6902d4375dfba4c9902c736bb82d3c040417b67f7d0fa48910ddfdb1ac95de7" }
-wheels = [
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:d34cf9681e8892fad2a63e393068e544505408748cd8bf0c3517d753a01528d4" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-macosx_10_12_x86_64.whl", hash = "sha256:0681d1bdb7956e0c6d581e7601dabcfb2b08c25d2a65189f4e9b102c94f5ff46" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ed45fb8732d216426227096b55accbb87cba57febc86a044d90780b090eb99d0" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:b617a334bb01ef2ff8c22900f5a14125eb9063f602131494cc9dc59519beaa5b" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:a750d8aeb8ae880aa9a2529606bde0e994bcc7448730c953107f357a28e6102e" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:9a250e111903c4368745fce5ac2aa607bd477c62d3307e45347338fdb64b38e0" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:95b7f480010ea98a29ee809857a98aa923008c68129af1b39244adccff7377fb" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:420aa3ca403cedb73490b6ea3aeefeea7e0455f5ce60bbf856390ee872ae3306" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-musllinux_1_2_armv7l.whl", hash = "sha256:b8a9a7b1065a12d40f2cc25b7d705ab34954cc57095034367bca39ebcf4a876b" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:f235ac5827d74ac630cc87f29278cdaa5d2f273613a6e05bbd96df7aa4170776" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:c8083284488b84ad178e74add64cfd1e74e8be5e30821e5acbc5019281c658b0" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-pyemscripten_2025_0_wasm32.whl", hash = "sha256:27a071a899ba46a551d6524dbbc5a98b88be176d0f55ddf72cf71c005326ac10" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-win32.whl", hash = "sha256:924a8de04460e4cf65998ad0b6568084f7c51740ebd3254d07a0bcde35a84af6" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-win_amd64.whl", hash = "sha256:5279bc7ab3c6683f1c67314695bee14d869015acbbc677bdb0015190fe753d16" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313-win_arm64.whl", hash = "sha256:61a9c4c26ad12ac66fa4bfd0fdb8494724fe7a5b98a9fcd43e78e2b388663dbb" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:73486b6aa3f755a6c97000f5ea67e7ac78d6df89bf22980789a1e943e24b74f0" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-macosx_10_12_x86_64.whl", hash = "sha256:f1614572fd9345cdc3dde3f40c237345719fabca1aa87d2d87b321d523cfa34d" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:9346ce6eb1fbd8b03a6b331d66016afcb4edcdff6eac708e21391600529a016a" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:a0fc6eb3fd821466fbab69cf356c6ec2b7327266bbbc740a2eb57c77c4bef965" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:13a797e5e8f0dadc18351a5aa013815ddac25dce6864072a539d510910c95f71" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:57c3583b1f1c00a94f59726a5e2b988fa209221143919a1af5c2fc24e318fc98" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:caac9c8b1d50e8fbddc76e93bfefbef472978eb45adbfdb6289d578816992953" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-musllinux_1_2_aarch64.whl", hash = "sha256:91db59bad97ed2b9d2c6ed25082fe9762b2c422e694fe06786b28cf4e776ac4c" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-musllinux_1_2_armv7l.whl", hash = "sha256:41985e342a30e76366a8becc60bbdb07d72cd1b86ec657b1f31654e9fb1baada" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-musllinux_1_2_i686.whl", hash = "sha256:1b0dcedf9266bf34a54d5cbe78648eaa627e02352f2a6923ed647530aea2f661" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-musllinux_1_2_x86_64.whl", hash = "sha256:26fe23ab60f05de4ad70aaa5b6a4c2a7bbd43055e3dd6f6b31efba0532ac9c71" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-win32.whl", hash = "sha256:7f8cf49c05d58523a0f977cb7f11afc05791a0fa164d7303b8365a34750638e7" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp313-cp313t-win_amd64.whl", hash = "sha256:e99f9a8b2420b228faba23a637e96efaf5c6a678b2e225870f24431c82707f50" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:6853b627983aa1b4fd95aa52d9e87136eb94a7b3b7de0fbb1db8a498d457eeec" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-macosx_10_12_x86_64.whl", hash = "sha256:f44b65ae0c329843817d9c90e36a7a3c677b413bf407c99e67db874dac49dad3" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:de8a365795a76f347f5622621c2bee543cffa0c70949f3ee093bdefc9d926dcc" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:426a8c9af90242d879706ccf29da56f0b0712e7739fb0bbe16baacabc75596e2" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:833bc4b3c3fc24be541f67b01b4a75b6b9942a9b7137395b4eb35435948bd6da" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:efb5252d7c00d586077f10e169d6e6d0b0d0f806d8a085073f0d19b4737aef4e" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:0b3377ce388fd7bf8d231ec9d1d4f58c8e87888ddea93581f60ed6f878a4f722" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:12b6310beb38adc173ec5dc89e98812fd7e3d98f87f3ef01d2ea6ecb5d87994f" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-musllinux_1_2_armv7l.whl", hash = "sha256:a49b5a75497643479c919e2e537a4a36224ac3aaa0fada61b75d87024021ac3e" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:63bfdf00be51b6b3b79275d6767d034ea5c7a0caa067a35d72861284100cb60a" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:7525bc59ac4579c32317d2493dd42cf134b9bb50cd0bc6a41dd9f77e4740dde6" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-win32.whl", hash = "sha256:fbcac6e6710aa2e4bfbb81762758e01470dc56d5048ba4253acc77c9833568ff" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-win_amd64.whl", hash = "sha256:d23fcaf37368a1647319187ef6f8b741bf079f033065899bc2d00a44b0a1214a" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314-win_arm64.whl", hash = "sha256:ea3265f8e2b452a4870f3298cb1d183dc4e36a3682cbb264dbe46af31267e706" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:99f8420c3ed59f89a086782ac197e257f4b1debb4545dffa90cf5db23f96c892" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:259bab73c241743d684dcc3507feb76f484d720545e4e4805582aeff8e19700b" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:897e8ef0dc5e4ac0b17cf9cae84bb41e560d806280ec5b93db7475b504022105" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:c5af79cde16a7600dfccb7d431aec0afd3088ff170b6a09887bf3f7ab3cc7c81" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:bece1a6f677ca36047442c465d8166643eed9818b9e43e0bf42d3cf73e92dcff" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:2bb3444498e7b099499c8a607d7771377020fa55f7274e46f54106af19f752d7" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-manylinux_2_5_i686.manylinux1_i686.whl", hash = "sha256:542098f6cb6874aebeff98715f3ab7646fbe0f2ffb24509ca372828c68c4ed0e" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:7207b25fe534bcf4d57e0110f90670e61c1c38b6f4598ba855af69ab428fc118" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-musllinux_1_2_armv7l.whl", hash = "sha256:16dc5c6e439f75b0456114e955983e2156c1f38887733e54d54205d3005223e4" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:a6d3ee32c57898d8415242b08d5dd086bc4f7bcbbb3fc102ef257f3d793eb294" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:7555f120a2282d1901c9a632c2398a614101af4fe3f7c8114aa0f1d8c1978855" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-win32.whl", hash = "sha256:756575d082ea4cb7d2f923d5b640c0efe7c82573aab49220c4e09b62d13737ff" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-win_amd64.whl", hash = "sha256:aa50261a83991dbb570a00573741455bd8f3249444f7329e5bdcd494799d1504" },
-    { url = "https://nexus.corp.bcbsal.org/repository/pypi.python.org/packages/uuid-utils/0.16.0/uuid_utils-0.16.0-cp314-cp314t-win_arm64.whl", hash = "sha256:22a17e93a371d850ffce8fcdbacc2239f890efe73aa3262b6170c1febc08afe1" },
 ]
 
 [[package]]
