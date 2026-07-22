@@ -436,6 +436,36 @@ identifier and coverage fact.
 | O65 multiple drugs, mixed dose | `Are Eliquis 5 mg and Adderall covered?` | Eliquis exact, Adderall ambiguous | `get_plans` -> two drug searches; coverage only after each drug ID is confirmed | Ask for Adderall strength/form when multiple options remain. |
 | O65 pharmacy mentioned | `Check Eliquis 5 mg at Walgreens in 35244` | O65 coverage intent; pharmacy text ignored for tool planning | `get_plans` -> `search_drugs("eliquis")` -> `check_drug_coverage` without `pharmacyNpi` | Explain O65 coverage; do not call pharmacy tool and do not invent pricing. |
 
+## Exact Prompt Coverage Set
+
+These are the exact production-style prompts added to the DSPy evaluation set.
+They cover the real wording shapes that tend to break brittle extraction:
+`near me`, `selected earlier`, dose correction, multiple pharmacies, multiple
+drugs, restriction-only questions, and mid-session plan change.
+
+| User Prompt | Intent | Key Extraction | Tool Behavior | Response Behavior |
+|---|---|---|---|---|
+| `Is Jardiance covered under my plan?` | `coverage` | drug `jardiance`; plan from parent `plan_name` | `get_plans` once, `search_drugs`, then coverage if unique | Full coverage, tier, PA, ST, QL; no pharmacy pricing unless requested. |
+| `What tier is Eliquis?` | `tier` | drug `eliquis` | U65 uses fallback NPI; O65 omits pharmacy | Tier-only answer, then offer coverage/pricing/restrictions. |
+| `How much will I pay for Ozempic?` | `pricing` | drug `ozempic`; no ZIP/pharmacy | Resolve plan and drug; ask ZIP/pharmacy before U65 pricing | Does not invent pharmacy or price. |
+| `Does Jardiance require prior authorization?` | `prior_authorization` | drug `jardiance` | Coverage tool only; skip pharmacy search for U65 | PA-only answer plus optional next details. |
+| `Is there any step therapy requirement for Eliquis?` | `step_therapy` | drug `eliquis` from `for Eliquis` | Coverage tool only; skip pharmacy search for U65 | Step-therapy-only answer. |
+| `Does my plan have a quantity limit for Ozempic?` | `quantity_limit` | drug `ozempic`, not `my plan` | Coverage tool only; skip pharmacy search for U65 | Quantity-limit-only answer with detail when returned. |
+| `How much is Jardiance at CVS near ZIP code 35244?` | `pricing` | drug `jardiance`, pharmacy `CVS`, ZIP `35244` | `find_pharmacy` before coverage/pricing | Ask for exact CVS if multiple are returned, then price. |
+| `Check the price of Eliquis at Walgreens near me.` | `pricing` | drug `eliquis`, pharmacy `Walgreens`, no trusted ZIP | Resolve drug; ask for ZIP unless session already has trusted location | No fabricated location from `near me`. |
+| `Is Metformin covered, and what tier is it?` | `coverage` | drug `metformin`; tier requested in wording | Coverage tool | Coverage answer includes tier. |
+| `Are Jardiance, Eliquis, and Ozempic covered under my plan?` | `coverage` | three pending drug names | One `search_drugs` per drug; coverage only for uniquely resolved options | Multi-drug answer or focused selection prompt. |
+| `Compare the price of Jardiance at CVS and Walgreens.` | `pricing` | drug `jardiance`, pharmacies `CVS` and `Walgreens`, no ZIP | Ask ZIP before pharmacy lookup | No NPI or price invented. |
+| `Which nearby pharmacy has the lowest price for Eliquis?` | `pricing` | drug `eliquis`; cheapest-pharmacy intent | Ask ZIP/radius before pharmacy comparison | Compares only returned pharmacy pricing. |
+| `Is Jardiance 10 mg covered?` | `coverage` | drug `jardiance`, dose hint `10 mg` | Search bare drug; auto-select only one exact Java match | Coverage for exact matched strength or ask selection. |
+| `What about Jardiance 25 mg?` | `coverage` | follow-up drug `jardiance`, dose hint `25 mg` | Clears stale drug ID and searches current dose | Continues mid-session without losing plan context. |
+| `Does the injectable form of Ozempic have any restrictions?` | `coverage` | drug `ozempic`, form hint `injectable` | Search bare drug and use form hint to disambiguate | Restrictions are reported from coverage result. |
+| `I meant Eliquis 5 mg, not 2.5 mg.` | `coverage` correction | drug `eliquis`, active dose hint `5 mg`; rejected `2.5 mg` ignored | Clears stale drug ID and searches exact corrected dose | Corrected coverage answer or drug-option prompt. |
+| `Check Metformin also.` | `coverage` extension | adds drug `metformin` | Search Metformin; reuse confirmed plan/pharmacy only when valid | Adds result to current session. |
+| `How much will it cost at the pharmacy I selected earlier?` | `pricing` follow-up | uses stored confirmed drug/plan/pharmacy by `session_id` | Coverage/pricing call with stored NPI | Pricing answer; no session context exposed to parent. |
+| `What does prior authorization mean?` | `explain_term` | definition-only, no drug required | No plan, drug, pharmacy, or coverage tools | Plain formulary explanation, not a coverage lookup. |
+| `My plan changed. Can you check Jardiance coverage under my new Gold plan?` | `coverage` correction | drug `jardiance`, pending plan `gold plan` | Clear stale plan/drug/coverage IDs; `get_plans` resolves the new plan | Coverage after new plan and drug are confirmed. |
+
 The optimized behavior is intentionally hybrid. DSPy interprets the user's
 natural language and proposes tools. Python enforces the fast deterministic
 rules: plan lookup happens once by plan name, U65 non-pricing detail calls use

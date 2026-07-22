@@ -127,6 +127,24 @@ def test_o65_pricing_is_blocked_without_calling_inner_workflow():
     assert [call["tool"] for call in registry.calls_executed] == ["get_plans"]
 
 
+def test_definition_question_skips_plan_and_drug_lookup():
+    registry = MockFormularyRegistry()
+    inner = FakeInnerWorkflow("Prior authorization means approval may be needed before coverage applies.")
+    workflow = DrugCoverageGraphWorkflow(inner_workflow=inner, registry=registry)
+
+    final_state = workflow.invoke(
+        {
+            "session_id": "definition-question",
+            "question": "What does prior authorization mean?",
+            "session_context": {},
+        }
+    )
+
+    assert registry.calls_executed == []
+    assert inner.states
+    assert final_state["intent"] == "explain_term"
+
+
 def test_mid_session_different_drug_and_pharmacy_invalidates_stale_ids():
     registry = MockFormularyRegistry()
     inner = FakeInnerWorkflow("I need the new drug and pharmacy selections.")

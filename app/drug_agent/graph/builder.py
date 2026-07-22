@@ -286,6 +286,14 @@ class DrugCoverageGraphWorkflow:
     def resolve_plan(self, state: DrugAgentState) -> dict[str, Any]:
         if state.get("error_code") or state.get("requires_user_input"):
             return {"graph_steps": record_graph_step(state, "resolve_plan")}
+        if _request_can_defer_plan_collection(state):
+            return {
+                "graph_steps": record_graph_step(
+                    state,
+                    "resolve_plan",
+                    attributes={"status": "not_required"},
+                )
+            }
 
         context = dict(state.get("session_context") or {})
         if _plan_is_resolved(context):
@@ -381,6 +389,8 @@ class DrugCoverageGraphWorkflow:
         context = dict(state.get("session_context") or {})
         if state.get("error_code") or state.get("requires_user_input"):
             return {"graph_steps": record_graph_step(state, "validate_plan")}
+        if _request_can_defer_plan_collection(state):
+            return {"graph_steps": record_graph_step(state, "validate_plan", attributes={"status": "not_required"})}
         if _resolved_service_type(context) or context.get("planCode"):
             return {
                 "service_type": _resolved_service_type(context),
@@ -693,6 +703,8 @@ def _classify_intent(message: str) -> str:
         return "coverage_and_pricing"
     if has_price:
         return "pricing"
+    if _is_explain_request(normalized):
+        return "explain_term"
     if any(term in normalized for term in ("prior auth", "prior authorization", "preauth", "authorization required", "need authorization", "needs authorization")):
         return "prior_authorization"
     if any(term in normalized for term in ("step therapy", "step edit")):
@@ -701,10 +713,10 @@ def _classify_intent(message: str) -> str:
         return "quantity_limit"
     if any(term in normalized for term in ("tier", "drug level")):
         return "tier"
+    if normalized.startswith(("i meant ", "what about ")):
+        return "coverage"
     if has_coverage:
         return "coverage"
-    if any(term in normalized for term in ("what is", "what does", "explain", "mean")):
-        return "explain_term"
     return "coverage" if _looks_like_drug_question(normalized) else "general"
 
 
@@ -774,9 +786,23 @@ def _coverage_results(tool_results: list[dict[str, Any]]) -> list[dict[str, Any]
 def _request_can_defer_drug_collection(state: DrugAgentState) -> bool:
     intent = str(state.get("intent") or "")
     message = _normalize(str(state.get("current_request") or ""))
-    if intent == "general" and not any(term in message for term in _PHARMACY_TERMS):
+    if intent in {"general", "explain_term"} and not any(term in message for term in _PHARMACY_TERMS):
         return True
     return bool(any(term in message for term in _PHARMACY_TERMS) and (state.get("session_context") or {}).get("drugId"))
+
+
+def _request_can_defer_plan_collection(state: DrugAgentState) -> bool:
+    intent = str(state.get("intent") or "")
+    message = _normalize(str(state.get("current_request") or ""))
+    return intent in {"general", "explain_term"} and not _looks_like_drug_question(message)
+
+
+def _is_explain_request(normalized: str) -> bool:
+    return bool(
+        re.search(r"\b(?:what\s+does|what\s+is|explain)\b", normalized)
+        and re.search(r"\b(?:mean|prior\s+authorization|prior\s+auth|step\s+therapy|quantity\s+limit|tier|formulary)\b", normalized)
+        and not any(term in normalized for term in _PRICING_TERMS)
+    )
 
 
 def _plan_is_resolved(context: dict[str, Any]) -> bool:

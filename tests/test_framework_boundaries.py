@@ -284,6 +284,80 @@ def test_formulary_policy_remembers_mixed_dose_hints_but_searches_bare_names():
     ]
 
 
+def test_formulary_policy_extracts_real_user_utterance_shapes():
+    policy = FormularyDomainPolicy()
+    base_context = {
+        "serviceType": "U65",
+        "year": "2026",
+        "planCode": "EAKS0CCBR",
+    }
+
+    examples = [
+        ("How much will I pay for Ozempic?", ["ozempic"], None, None),
+        ("Does my plan have a quantity limit for Ozempic?", ["ozempic"], None, None),
+        ("Is there any step therapy requirement for Eliquis?", ["eliquis"], None, None),
+        ("Check the price of Eliquis at Walgreens near me.", ["eliquis"], ["Walgreens"], None),
+        ("Compare the price of Jardiance at CVS and Walgreens.", ["jardiance"], ["CVS", "Walgreens"], None),
+        ("Which nearby pharmacy has the lowest price for Eliquis?", ["eliquis"], None, None),
+        ("Check Metformin also.", ["metformin"], None, None),
+        ("My plan changed. Can you check Jardiance coverage under my new Gold plan?", ["jardiance"], None, "gold plan"),
+    ]
+
+    for message, expected_drugs, expected_pharmacies, expected_plan in examples:
+        session_context = policy.prepare_turn_context(
+            message=message,
+            session_context=dict(base_context),
+        )
+
+        assert session_context["pendingDrugNames"] == expected_drugs
+        if expected_pharmacies:
+            assert session_context["pendingPharmacyNames"] == expected_pharmacies
+        if expected_plan:
+            assert session_context["pendingPlanName"] == expected_plan
+            assert "planCode" not in session_context
+
+
+def test_formulary_policy_preserves_dose_and_form_hints_from_real_user_utterances():
+    policy = FormularyDomainPolicy()
+    base_context = {
+        "serviceType": "U65",
+        "year": "2026",
+        "planCode": "EAKS0CCBR",
+    }
+
+    correction_context = policy.prepare_turn_context(
+        message="I meant Eliquis 5 mg, not 2.5 mg.",
+        session_context={
+            **base_context,
+            "drugId": "00003-0893-21",
+            "drugName": "ELIQUIS",
+        },
+    )
+    assert correction_context["pendingDrugNames"] == ["eliquis"]
+    assert correction_context["pendingDrugDoseHints"] == {
+        "eliquis": {"strengthHints": ["5 mg"]}
+    }
+    assert "drugId" not in correction_context
+
+    followup_context = policy.prepare_turn_context(
+        message="What about Jardiance 25 mg?",
+        session_context=base_context,
+    )
+    assert followup_context["pendingDrugNames"] == ["jardiance"]
+    assert followup_context["pendingDrugDoseHints"] == {
+        "jardiance": {"strengthHints": ["25 mg"]}
+    }
+
+    form_context = policy.prepare_turn_context(
+        message="Does the injectable form of Ozempic have any restrictions?",
+        session_context=base_context,
+    )
+    assert form_context["pendingDrugNames"] == ["ozempic"]
+    assert form_context["pendingDrugDoseHints"] == {
+        "ozempic": {"formHints": ["injectable"]}
+    }
+
+
 def test_formulary_policy_auto_resolves_exact_dose_from_java_options():
     policy = FormularyDomainPolicy()
     session_context = policy.prepare_turn_context(

@@ -126,6 +126,8 @@ _COVERAGE_INTENT_TERMS = (
     "quantity limit",
     "quantity limits",
     "step therapy",
+    "restriction",
+    "restrictions",
 )
 _PRICING_INTENT_TERMS = (
     "cost",
@@ -155,6 +157,13 @@ _DRUG_FORM_HINTS = (
     "injectable",
 )
 _REQUESTED_DRUG_PATTERNS = (
+    r"\bi\s+meant\s+(?P<drug>.+?)(?:\s+not\s+.+)?$",
+    r"\bwhat\s+about\s+(?P<drug>.+)$",
+    r"\bhow\s+much\s+(?:will|would|do|does|did|can)\s+(?:i|we|the\s+member)\s+pay\s+(?:for\s+)?(?P<drug>.+)$",
+    r"\blowest\s+price\s+(?:for|of)\s+(?P<drug>.+)$",
+    r"\b(?:price|cost|pricing|copay|co\s+pay)\s+(?:for|of)\s+(?P<drug>.+)$",
+    r"\b(?:does|do)\s+(?:my\s+)?plan\s+(?:have|require|need)\s+(?:a\s+|any\s+)?(?:quantity\s+limits?|step\s+therapy|prior\s+authorization|prior\s+auth|restrictions?)\s+(?:for|on)\s+(?P<drug>.+)$",
+    r"\b(?:prior\s+authorization|prior\s+auth|preauth|step\s+therapy|quantity\s+limits?|restrictions?)\s+(?:requirement|requirements|required|needed|apply|applies)?\s*(?:for|on)\s+(?P<drug>.+)$",
     r"\b(?:check|lookup|look up|look for|search|find|price|cost)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:at|with|using|near)\s+(?:a\s+)?(?:different|new|another)\s+pharmacy\b",
     r"\b(?:check|lookup|look up|look for|search|find)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:different|new|another)\s+pharmacy\b",
     r"\bwhat\s+tier\s+(?:is|are)\s+(?P<drug>.+)$",
@@ -165,6 +174,11 @@ _REQUESTED_DRUG_PATTERNS = (
     r"\b(?:what|how\s+much)\s+(?:is|are|will|does)?\s*(?:the\s+)?(?:cost|price|pricing|copay|co\s+pay)\s+(?:for|of)?\s*(?P<drug>.+)$",
     r"\bcoverage\s+for\s+(?P<drug>.+)$",
     r"\b(?:check|lookup|look up|look for|search|find|price|cost|pricing|copay)\s+(?:for\s+)?(?P<drug>.+)$",
+)
+_PLAN_NAME_PATTERNS = (
+    r"\b(?:switch|change|use|using|actually\s+use)\s+(?:to\s+)?(?:my\s+)?(?:new\s+)?(?P<plan>[a-z0-9][a-z0-9\s-]*(?:bronze|silver|gold|platinum|advantage|complete|standardized)[a-z0-9\s-]*(?:\s+plan)?)\b",
+    r"\bchanged\s+to\s+(?:my\s+)?(?:new\s+)?(?P<plan>[a-z0-9][a-z0-9\s-]*(?:bronze|silver|gold|platinum|advantage|complete|standardized)[a-z0-9\s-]*(?:\s+plan)?)\b",
+    r"\b(?:under|on)\s+(?:my\s+)?(?:new\s+)?(?P<plan>[a-z0-9][a-z0-9\s-]*(?:bronze|silver|gold|platinum|advantage|complete|standardized)[a-z0-9\s-]*(?:\s+plan)?)\b",
 )
 _PHARMACY_NAME_HINTS = {
     "cvs": "CVS",
@@ -210,6 +224,27 @@ class FormularyDomainPolicy:
         prepared = dict(session_context)
         _normalize_plan_name_context(prepared)
         normalized_message = _normalize_text(message)
+        existing_plan_name = _context_plan_name(prepared)
+        message_plan_name = _extract_plan_name(normalized_message)
+        if message_plan_name:
+            if prepared.get("planCode") and not _plan_names_match(
+                message_plan_name,
+                existing_plan_name or "",
+            ):
+                previous_plan_code = prepared.get("planCode")
+                previous_plan_name = prepared.get("planDescription") or existing_plan_name
+                previous_service_type = prepared.get("serviceType")
+                if previous_plan_code:
+                    prepared["previousPlanCode"] = previous_plan_code
+                if previous_plan_name:
+                    prepared["previousPlanDescription"] = previous_plan_name
+                if previous_service_type:
+                    prepared["previousServiceType"] = previous_service_type
+                for key in _PLAN_CONTEXT_KEYS:
+                    prepared.pop(key, None)
+            prepared["planName"] = message_plan_name
+            prepared["pendingPlanName"] = message_plan_name
+
         pharmacy_change_requested = _is_pharmacy_change_request(normalized_message)
         requested_drug_specs = _extract_requested_drug_specs(normalized_message)
         requested_drug_names = [spec["name"] for spec in requested_drug_specs]
@@ -295,7 +330,7 @@ class FormularyDomainPolicy:
             else:
                 prepared.pop("pendingDrugDoseHints", None)
 
-            if len(requested_drug_names) > 1 or not _matches_current_drug(
+            if dose_hints or len(requested_drug_names) > 1 or not _matches_current_drug(
                 requested_drug_names[0],
                 prepared,
             ):
@@ -339,7 +374,11 @@ class FormularyDomainPolicy:
 
         pending_plan_name = _pending_plan_name(session_context)
         plan_is_resolved = bool(session_context.get("planCode") and service_type in {"U65", "O65"})
-        needs_plan_resolution = bool(pending_plan_name and not plan_is_resolved)
+        needs_plan_resolution = bool(
+            pending_plan_name
+            and not plan_is_resolved
+            and not _has_plan_selection_history(session_context)
+        )
         for call in calls:
             if (
                 needs_plan_resolution
@@ -722,7 +761,7 @@ def _extract_requested_drug_names(normalized_message: str) -> list[str]:
 def _extract_requested_drug_specs(normalized_message: str) -> list[dict[str, Any]]:
     if _looks_like_option_selection(normalized_message):
         return []
-    if not any(term in normalized_message for term in _COVERAGE_INTENT_TERMS):
+    if not _looks_like_formulary_entity_request(normalized_message):
         return []
 
     for pattern in _REQUESTED_DRUG_PATTERNS:
@@ -733,6 +772,16 @@ def _extract_requested_drug_specs(normalized_message: str) -> list[dict[str, Any
         if drug_specs:
             return drug_specs
     return []
+
+
+def _looks_like_formulary_entity_request(normalized_message: str) -> bool:
+    return bool(
+        any(term in normalized_message for term in _COVERAGE_INTENT_TERMS)
+        or normalized_message.startswith("what about ")
+        or normalized_message.startswith("i meant ")
+        or " pay for " in normalized_message
+        or "lowest price" in normalized_message
+    )
 
 
 def _looks_like_option_selection(normalized_message: str) -> bool:
@@ -779,12 +828,25 @@ def _split_requested_drug_specs(value: str) -> list[dict[str, Any]]:
 def _clean_requested_drug_name(value: str) -> str | None:
     value = re.sub(_STRENGTH_RE, " ", value)
     cleaned = re.sub(
-        r"\b(?:drug|drugs|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|prior|authorization|quantity|limit|step|therapy|for|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
+        r"\b(?:also|any|drug|drugs|form|forms|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|requirement|requirements|prior|authorization|quantity|limit|step|therapy|for|from|of|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
         " ",
         value,
     )
     cleaned = " ".join(cleaned.split())
     return cleaned or None
+
+
+def _extract_plan_name(normalized_message: str) -> str | None:
+    for pattern in _PLAN_NAME_PATTERNS:
+        match = re.search(pattern, normalized_message)
+        if not match:
+            continue
+        value = " ".join(match.group("plan").split())
+        value = re.sub(r"\bfor\s+20\d{2}\b.*$", "", value).strip()
+        value = re.sub(r"^(?:(?:my|new|plan)\s+)+", "", value).strip()
+        if value:
+            return value
+    return None
 
 
 def _extract_strength_hints(value: str) -> list[str]:
@@ -1243,6 +1305,20 @@ def _pending_pharmacy_names_have_history(session_context: dict[str, Any]) -> boo
             if name in searchable:
                 unmatched.discard(name)
     return not unmatched
+
+
+def _has_plan_selection_history(session_context: dict[str, Any]) -> bool:
+    history = session_context.get("optionHistory")
+    if isinstance(history, dict) and history.get("get_plans"):
+        return True
+    options = session_context.get("lastResponseOptions")
+    if not isinstance(options, list):
+        return False
+    return any(
+        isinstance(option, dict)
+        and str(option.get("sourceTool") or option.get("tool") or "") == "get_plans"
+        for option in options
+    )
 
 
 def _pending_pharmacy_names(session_context: dict[str, Any]) -> list[str]:
