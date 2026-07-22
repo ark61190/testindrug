@@ -6,7 +6,7 @@ This is not a clinical or medical advice chatbot. Responses are limited to formu
 
 ## What This Project Does
 
-The production integration point is a FastMCP tool named `run_drug_coverage_subagent`. It accepts a parent-orchestrator request, uses a LangGraph-controlled formulary workflow for deterministic state handling, delegates bounded reasoning to DSPy modules, executes tools against the Java-backed MCP server URL, and returns a grounded structured JSON response.
+The production integration point is a FastMCP tool named `drug_formulary_lookup` at `http://127.0.0.1:8000/prime-drug/mcp`. `run_drug_coverage_subagent` remains as a compatibility alias. The tool accepts a parent-orchestrator request, uses a LangGraph-controlled formulary workflow for deterministic state handling, delegates bounded reasoning to DSPy modules, executes tools against the Java-backed MCP server URL, and returns a grounded structured JSON response.
 
 The production architecture is documented in `docs/production-hybrid-architecture.md`.
 Detailed U65/O65 user flows with DSPy extraction, planning, tool calls, and
@@ -27,22 +27,22 @@ The agent must not recommend treatment, diagnose conditions, or advise a member 
 
 ## U65 And O65
 
-`U65` means Individual or Under-65 coverage. U65 pricing is pharmacy-based, so the agent must resolve a pharmacy before asking for coverage/pricing.
+`U65` means Individual or Under-65 coverage. U65 pricing is pharmacy-based, so pricing and pharmacy-comparison requests must resolve a pharmacy. Coverage-only, tier, prior authorization, step therapy, and quantity-limit questions can call coverage with the configured `U65_FALLBACK_PHARMACY_NPI` and should not force a pharmacy search.
 
-`O65` means Medicare or Over-65 coverage. O65 does not use the Pharmacy Tool. The coverage tool still requires a `pharmacyNpi`, so the agent injects `O65_DEFAULT_PHARMACY_NPI` from configuration. O65 member pricing requests are blocked deterministically; O65 coverage responses should not invent pricing.
+`O65` means Medicare or Over-65 coverage. O65 does not use the Pharmacy Tool. The Python agent omits `pharmacyNpi` for O65 coverage calls; the Java MCP server applies its configured `O65_DEFAULT_PHARMACY_NPI` internally. O65 member pricing requests are blocked deterministically; O65 coverage responses should not invent pricing.
 
 ## Tool Orchestration Flow
 
 ### U65 Flow
 
 1. Parse user request with DSPy.
-2. Extract drug names, year, plan name, ZIP code, radius, and pharmacy hints.
+2. Extract drug names, dose/form hints, year, plan name, ZIP code, radius, and pharmacy hints.
 3. If only a plan name is known, call Get Plans Tool once with `planName` and `year`; Java MCP resolves `planCode` and `serviceType`.
 4. Ask a follow-up if required fields are missing.
-5. Call Pharmacy Tool with ZIP/radius.
+5. Call Pharmacy Tool with ZIP/radius only when the user asks for U65 pricing, pharmacy comparison, or a specific/different pharmacy.
 6. Call Search Drugs Tool once per drug using the resolved `serviceType`.
-7. If Search Drugs returns multiple strengths, dosage forms, package sizes, or routes for the same drug, ask the user to select the exact drug option before coverage.
-8. Call Coverage Tool once per drug with `drugId`, `planCode`, `year`, `serviceType=U65`, and `pharmacyNpi` from the Pharmacy Tool.
+7. If the user supplied a dose/form, apply it only as a constraint against Java-returned options. If it uniquely matches one option, continue; otherwise ask the user to select the exact drug option before coverage.
+8. Call Coverage Tool once per drug with `drugId`, `planCode`, `year`, `serviceType=U65`, and either a user-selected `pharmacyNpi` for pricing flows or the configured fallback NPI for non-pricing coverage-detail flows.
 9. Generate a grounded response with structured JSON metadata.
 
 ### O65 Flow
@@ -54,14 +54,14 @@ The agent must not recommend treatment, diagnose conditions, or advise a member 
 5. Call Search Drugs Tool once per drug using the resolved `serviceType`.
 6. If Search Drugs returns multiple strengths, dosage forms, package sizes, or routes for the same drug, ask the user to select the exact drug option before coverage.
 7. Do not call Pharmacy Tool.
-8. Call Coverage Tool once per drug with configured `O65_DEFAULT_PHARMACY_NPI`.
+8. Call Coverage Tool once per drug and omit `pharmacyNpi`; Java applies configured `O65_DEFAULT_PHARMACY_NPI` internally.
 9. Generate a grounded response without invented pricing.
 
 ### Multiple Drug Flow
 
 For multi-drug queries, the planner searches each drug and checks coverage separately. Partial failures are preserved so one failed drug lookup does not hide successful results for other drugs.
 
-Each drug can have multiple dosages, strengths, dosage forms, package sizes, or routes. The agent must treat those as separate authoritative drug options from `search_drugs`; it should not choose one by default unless the user's request or prior selection uniquely identifies it.
+Each drug can have multiple dosages, strengths, dosage forms, package sizes, or routes. The agent searches by bare drug name, stores dose/form hints internally, and treats Java `search_drugs` options as authoritative. It should not choose one by default unless the user's request or prior selection uniquely identifies exactly one returned option.
 
 ## MCP Tools
 
@@ -103,7 +103,7 @@ Run the subagent as an MCP tool server:
 python mcp_service.py
 ```
 
-The parent orchestrator should call `run_drug_coverage_subagent` with:
+The parent orchestrator should connect to `http://127.0.0.1:8000/prime-drug/mcp` by default and call `drug_formulary_lookup` with:
 
 - `session_id`
 - `user_message`
@@ -118,7 +118,7 @@ The subagent owns `session_context` internally. It loads and saves that context 
 
 ## AWS Bedrock Usage
 
-AWS Bedrock is the managed LLM provider. DSPy uses `BedrockLM`, which routes through the provider factory in `app/llm/`. Model settings and failover candidates are configuration-driven.
+AWS Bedrock is the managed LLM provider. DSPy uses `BedrockLM` in `app/llm/bedrock.py`. Model settings and failover candidates are configuration-driven.
 
 ## Grounding And Safety
 
@@ -144,7 +144,6 @@ The agent asks focused follow-ups for missing data:
 app/
   main.py                      FastAPI app factory
   agent/
-    orchestrator.py            Central sub-agent turn boundary
     agentic_workflow.py        DSPy plan/execute/respond loop
   drug_agent/
     api/                       Main-orchestrator subagent contract
@@ -165,13 +164,6 @@ app/
   llm/
     base.py                    LLM provider contracts
     bedrock.py                 Bedrock provider
-    factory.py                 Provider factory
-  memory/
-    store.py                   Memory abstraction
-  knowledge/
-    retrieval.py               RAG abstraction
-  observability/
-    tracing.py                 Trace context
   routers/
     tools.py                   MCP capability endpoints
     health.py                  Health endpoint
@@ -221,7 +213,6 @@ Open:
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | AWS credentials for local development |
 | `BEDROCK_MODEL_ID` | Primary Bedrock model |
 | `BEDROCK_FAILOVER_MODEL_IDS` | Optional comma-separated failover model IDs |
-| `LLM_PROVIDER` | Defaults to `bedrock` |
 | `DEFAULT_COVERAGE_YEAR` | Optional default year; if absent, agent should ask when year is required |
 | `MCP_BASE_URL` | Direct MCP base URL |
 | `USE_KONG` / `KONG_BASE_URL` / `KONG_API_KEY` | Kong routing and auth |
@@ -232,11 +223,13 @@ Open:
 | `TOOL_GET_PLANS` | MCP Get Plans tool name |
 | `TOOL_FIND_PHARMACY` | MCP Pharmacy tool name |
 | `TOOL_CHECK_COVERAGE` | MCP Coverage tool name |
+| `DRUG_AGENT_MCP_HOST` | FastMCP host for the parent orchestrator tool server |
+| `DRUG_AGENT_MCP_PORT` | FastMCP port for the parent orchestrator tool server |
+| `DRUG_AGENT_MCP_PATH` | FastMCP path; default `/prime-drug/mcp` |
 | `DEFAULT_PHARMACY_RADIUS` | Optional U65 pharmacy radius default |
 | `O65_DEFAULT_PHARMACY_NPI` | Configured O65 coverage NPI |
-| `U65_FALLBACK_PHARMACY_NPI` | Optional dev-only U65 fallback NPI; leave blank in production |
+| `U65_FALLBACK_PHARMACY_NPI` | U65 fallback used only for non-pricing coverage/tier/PA/ST/quantity checks |
 | `ENABLE_DIRECT_TOOL_ENDPOINT` | Enable `/tools/call` for local/admin testing |
-| `LANGSMITH_TRACING` | Enables tracing correlation when configured |
 | `AGENTIC_MAX_TOOL_ROUNDS` | Maximum DSPy tool-planning/execution rounds per turn |
 | `DSPY_FAST_MODE` | Use concise DSPy `Predict` modules instead of Chain-of-Thought for lower latency |
 | `DSPY_CONTEXT_BUILDER_ENABLED` | Enable the optional LLM context-compression step; default keeps context assembly local |
@@ -276,11 +269,11 @@ No direct UI or API code should invoke tools.
 
 ## Add A New Evaluation Query
 
-1. Add or extend a scenario in `tests/test_formulary_chat_scenarios.py`.
+1. Add or extend a subagent scenario test in `tests/test_formulary_chat_scenarios.py` or `tests/test_drug_agent_langgraph.py`.
 2. Add MCP-shaped mock data in `tests/mock_formulary_mcp.py` when the scenario needs a new drug, plan, pharmacy, or coverage profile.
 3. Assert the expected selected MCP tool calls and session context updates.
 4. Later, add curated DSPy examples for optimizer training once production traces are available.
 
 ## Current Migration Notes
 
-The live parent-orchestrator entrypoint is the FastMCP `run_drug_coverage_subagent` tool. It routes through the LangGraph drug coverage workflow, which delegates bounded reasoning to `DSPyAgenticWorkflow`. MCP tool usage is proposed by DSPy from discovered capability metadata, then validated by deterministic Python before execution.
+The live parent-orchestrator entrypoint is the FastMCP `drug_formulary_lookup` tool. It routes through the LangGraph drug coverage workflow, which delegates bounded reasoning to `DSPyAgenticWorkflow`. MCP tool usage is proposed by DSPy from discovered capability metadata, then validated by deterministic Python before execution.

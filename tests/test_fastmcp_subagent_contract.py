@@ -94,12 +94,25 @@ def test_chat_routes_are_not_registered():
 
 
 def test_fastmcp_tool_does_not_accept_parent_session_context():
-    from app.drug_agent.fastmcp_server import run_drug_coverage_subagent
+    from app.drug_agent.fastmcp_server import (
+        drug_formulary_lookup,
+        run_drug_coverage_subagent,
+    )
 
-    parameters = inspect.signature(run_drug_coverage_subagent).parameters
+    for tool_function in (drug_formulary_lookup, run_drug_coverage_subagent):
+        parameters = inspect.signature(tool_function).parameters
 
-    assert "conversation_context" not in parameters
-    assert "session_context" not in parameters
+        assert "conversation_context" not in parameters
+        assert "session_context" not in parameters
+        assert "session_id" in parameters
+
+
+def test_fastmcp_server_uses_orchestrator_http_path():
+    from app.drug_agent.fastmcp_server import mcp
+
+    assert mcp.settings.host == "127.0.0.1"
+    assert mcp.settings.port == 8000
+    assert mcp.settings.streamable_http_path == "/prime-drug/mcp"
 
 
 def test_subagent_owns_session_context_by_session_id():

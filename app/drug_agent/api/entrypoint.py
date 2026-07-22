@@ -10,6 +10,7 @@ from app.drug_agent.api.session_context_store import (
     save_session_context,
 )
 from app.drug_agent.graph.builder import DrugCoverageGraphWorkflow
+from app.drug_agent.policies.response import answer_for_final_state, public_coverage_results
 from app.mcp_client import MCPClient
 from app.tools.registry import ToolRegistry
 
@@ -38,7 +39,6 @@ async def handle_drug_coverage_request(
     user_message: str,
     plan_name: str | None = None,
     benefit_year: int | None = None,
-    session_context: dict[str, Any] | None = None,
     mcp_server_url: str | None = None,
 ) -> DrugAgentResponse:
     request = DrugAgentRequest(
@@ -47,11 +47,9 @@ async def handle_drug_coverage_request(
         user_message=user_message,
         plan_name=plan_name,
         benefit_year=benefit_year,
-        session_context=session_context or {},
         mcp_server_url=mcp_server_url,
     )
     context = load_session_context(request.session_id)
-    context.update(dict(request.session_context))
     context["_session_id"] = request.session_id
     if request.user_id:
         context["_user_id"] = request.user_id
@@ -85,7 +83,8 @@ async def handle_drug_coverage_request(
 
 def response_from_final_state(final_state: dict[str, Any], *, trace_id: str) -> DrugAgentResponse:
     error_code = final_state.get("error_code")
-    requires_input = bool(final_state.get("requires_user_input"))
+    response_options = final_state.get("response_options")
+    requires_input = bool(final_state.get("requires_user_input") or _has_selection_options(final_state))
     if error_code == "unsupported_o65_pricing":
         status = "unsupported"
     elif error_code:
@@ -94,18 +93,76 @@ def response_from_final_state(final_state: dict[str, Any], *, trace_id: str) -> 
         status = "needs_input"
     else:
         status = "ok"
+    if requires_input:
+        clarification_field = (
+            final_state.get("clarification_field")
+            or _clarification_field_from_options(response_options)
+        )
+        clarification_question = (
+            final_state.get("clarification_question")
+            or _clarification_question_for_field(clarification_field)
+        )
+    else:
+        clarification_field = final_state.get("clarification_field")
+        clarification_question = final_state.get("clarification_question")
 
     return DrugAgentResponse(
         status=status,
-        answer=str(final_state.get("answer") or ""),
+        answer=_answer_with_clarification(final_state, clarification_question),
         request_type=str(final_state.get("request_type") or "new_request"),
         intent=final_state.get("intent"),
         service_type=final_state.get("service_type")
         or (final_state.get("session_context") or {}).get("serviceType"),
         requires_user_input=requires_input,
-        clarification_field=final_state.get("clarification_field"),
-        clarification_question=final_state.get("clarification_question"),
-        results=list(final_state.get("coverage_results") or []),
+        clarification_field=clarification_field,
+        clarification_question=clarification_question,
+        results=public_coverage_results(final_state),
         error_code=error_code,
         trace_id=str(final_state.get("_trace_id") or trace_id),
     )
+
+
+def _has_selection_options(final_state: dict[str, Any]) -> bool:
+    options = final_state.get("response_options")
+    return (
+        isinstance(options, list)
+        and bool(options)
+        and str(final_state.get("ui_state") or "").upper() == "SELECTION_REQUIRED"
+    )
+
+
+def _clarification_field_from_options(options: Any) -> str | None:
+    if not isinstance(options, list):
+        return None
+    source_tools = {
+        str(option.get("sourceTool") or "")
+        for option in options
+        if isinstance(option, dict)
+    }
+    if "search_drugs" in source_tools:
+        return "drug_id"
+    if "find_pharmacy" in source_tools:
+        return "pharmacy_npi"
+    if "get_plans" in source_tools:
+        return "plan_code"
+    return None
+
+
+def _clarification_question_for_field(field: str | None) -> str | None:
+    if field == "drug_id":
+        return "Which exact drug strength or form should I use?"
+    if field == "pharmacy_npi":
+        return "Which pharmacy should I use?"
+    if field == "plan_code":
+        return "Which plan should I use?"
+    return None
+
+
+def _answer_with_clarification(
+    final_state: dict[str, Any],
+    clarification_question: str | None,
+) -> str:
+    answer = answer_for_final_state(final_state)
+    if clarification_question and clarification_question not in answer:
+        return f"{answer}\n{clarification_question}" if answer else clarification_question
+    return answer or clarification_question or ""

@@ -59,7 +59,6 @@ class Settings:
         self.aws_secret_access_key: str | None = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_session_token: str | None = os.getenv("AWS_SESSION_TOKEN")
         self.bedrock_model_id: str = os.getenv("BEDROCK_MODEL_ID", _DEFAULT_BEDROCK_MODEL_ID)
-        self.llm_provider: str = os.getenv("LLM_PROVIDER", "bedrock")
         self.bedrock_failover_model_ids: list[str] = _env_csv("BEDROCK_FAILOVER_MODEL_IDS")
         self.default_year: str | None = os.getenv("DEFAULT_COVERAGE_YEAR") or None
 
@@ -104,6 +103,11 @@ class Settings:
             "check_drug_coverage",
         )
 
+        # ── Parent orchestrator FastMCP surface ──────────────────────────────
+        self.drug_agent_mcp_host: str = os.getenv("DRUG_AGENT_MCP_HOST", "127.0.0.1")
+        self.drug_agent_mcp_port: int = _env_int("DRUG_AGENT_MCP_PORT", 8000)
+        self.drug_agent_mcp_path: str = os.getenv("DRUG_AGENT_MCP_PATH", "/prime-drug/mcp")
+
         # ── Pharmacy search defaults ──────────────────────────────────────────
         # Set DEFAULT_PHARMACY_RADIUS in env to override.
         # If not set, a missing radius triggers user prompt.
@@ -112,7 +116,7 @@ class Settings:
             "O65_DEFAULT_PHARMACY_NPI",
             "0000000000",
         )
-        self.u65_fallback_pharmacy_npi: str = os.getenv("U65_FALLBACK_PHARMACY_NPI", "")
+        self.u65_fallback_pharmacy_npi: str = os.getenv("U65_FALLBACK_PHARMACY_NPI", "0000000000")
 
         # ── App ───────────────────────────────────────────────────────────────
         self.log_level: str = os.getenv("LOG_LEVEL", "INFO")
@@ -121,7 +125,6 @@ class Settings:
             "ENABLE_DIRECT_TOOL_ENDPOINT",
             self.app_env != "production",
         )
-        self.langsmith_tracing: bool = _env_bool("LANGSMITH_TRACING")
         self.agentic_max_tool_rounds: int = _env_int("AGENTIC_MAX_TOOL_ROUNDS", 4)
         self.dspy_fast_mode: bool = _env_bool("DSPY_FAST_MODE", True)
         self.dspy_context_builder_enabled: bool = _env_bool("DSPY_CONTEXT_BUILDER_ENABLED")

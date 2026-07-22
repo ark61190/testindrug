@@ -14,7 +14,7 @@ import dspy
 from botocore.config import Config
 
 from app.config import get_settings
-from app.llm.base import LLMProvider, LLMRequest, LLMResponse
+from app.llm.base import LLMRequest, LLMResponse
 
 logger = logging.getLogger(__name__)
 
@@ -144,10 +144,6 @@ class BedrockLM(dspy.LM):
         **kwargs: Any,
     ) -> list[dict[str, str]]:
         return self.forward(prompt=prompt, messages=messages, **kwargs)
-
-
-def create_bedrock_provider() -> LLMProvider:
-    return BedrockProvider()
 
 
 def configure_dspy() -> BedrockLM:

@@ -127,7 +127,7 @@ public class DrugFormularyMCPServer {
             "NEVER say 'I cannot check inventory' â€” this agent checks formulary coverage and pricing.",
             "NEVER invent system status messages ('system is back online', 'temporary issue') â€” if a tool failed, ask for the missing information instead.",
             "NEVER ask 'Would you like me to proceed?' â€” act immediately or ask only for a required missing value.",
-            "NEVER reference a specific plan name unless the user or parent orchestrator provided it, or the user selected it from get_plans results in this conversation.",
+            "NEVER reference a specific plan name unless the user explicitly selected it from get_plans results in this conversation.",
             "NEVER present pricing at a specific pharmacy unless the user explicitly named or selected that pharmacy.",
             "U65 PHARMACY STEP: After search_drugs confirms a drug for a U65 session, if pharmacyNpi is not yet confirmed in session_context, ALWAYS ask the user for their pharmacy ZIP code before attempting coverage. Ask exactly: 'What is the 5-digit ZIP code for the pharmacy where you fill your prescriptions?'",
             "This agent answers formulary coverage questions â€” not medical advice, clinical guidance, or drug interactions.",
@@ -136,8 +136,6 @@ public class DrugFormularyMCPServer {
             "NEVER say 'I'm ready to check', 'let me verify', 'give me a moment', or ask the user to confirm again after check_drug_coverage has already run — report the actual coverage findings immediately.",
             "NEVER produce a confirmation question after tool results are available — if check_drug_coverage ran, the answer IS the coverage result.",
             "NEVER split coverage results across multiple turns — report all drug coverage findings in one response.",
-            // Fallback answer (previously hardcoded in Python policy.py fallback_answer)
-            "When no tool results are available yet and the user intent is unclear, respond: 'I can help with drug formulary coverage. Please share the drug name, plan name, and the plan year you want to check.'",
             // Multi-drug strength collection — MUST resolve all ambiguous drugs before any coverage call
             "MULTI-DRUG STRENGTH RULE: When the user requests coverage for multiple drugs and search_drugs returns multiple strength/form options for ANY of them, you MUST collect the user's strength/form choice for EVERY ambiguous drug BEFORE calling check_drug_coverage for any drug. Present all ambiguous drug options in a single message grouped by drug name. Do NOT check coverage for already-resolved drugs while waiting for the user to select a strength for another drug — wait until ALL drugs have a confirmed drugId, then emit all coverage calls in one round.",
             // Multi-drug batching — one coverage call per drug, same round, never skip
@@ -189,7 +187,15 @@ public class DrugFormularyMCPServer {
             // Plan already confirmed — skip get_plans
             "PLAN CONFIRMED SKIP RULE: If session_context contains planUserConfirmed=true AND planCode is present, do NOT call get_plans again. Use the confirmed planCode directly.",
             // Coverage guard — only call with confirmed IDs from tool results
-            "COVERAGE ARGS RULE: Only call check_drug_coverage with a drugId that was returned by search_drugs in this session AND explicitly selected by the user (or unambiguously auto-resolved as bestMatch). Only use a pharmacyNpi that was returned by find_pharmacy in this session AND selected by the user. NEVER fabricate or invent these values."
+            "COVERAGE ARGS RULE: Only call check_drug_coverage with a drugId that was returned by search_drugs in this session AND explicitly selected by the user (or unambiguously auto-resolved as bestMatch). Only use a pharmacyNpi that was returned by find_pharmacy in this session AND selected by the user. NEVER fabricate or invent these values.",
+            // Vague plan/drug name — ask once, precisely
+            "VAGUE INPUT RULE: If the user's message contains a plan name that is too vague to resolve (e.g. 'my insurance', 'my plan', 'my coverage') with no further detail, ask ONCE specifically: 'What is the name of your health insurance plan?' Similarly, if the drug name is too vague (e.g. 'my medication', 'my blood pressure pill'), ask ONCE: 'Which medication would you like to check coverage for?' Do NOT ask both questions at once — ask for the most critical missing piece first (plan if missing, then drug).",
+            // Multi-pharmacy audit — record all NPIs used in comparison
+            "MULTI-PHARMACY AUDIT RULE: When running check_drug_coverage for multiple pharmacies in a comparison batch, record all NPIs used in session_context_updates as pharmacyNpiList (JSON array). Set pharmacyNpi to the first/primary confirmed NPI and pharmacyUserConfirmed=true. Present results as a comparison: pharmacy name, tier, copay, prior auth status. Highlight the lowest-cost option.",
+            // Dose match — when user states dose and exactly one result matches, auto-confirm
+            "DOSE AUTO-CONFIRM RULE: When the user's message contains an explicit dose/strength (e.g. '10 mg', '500mg', '0.5 mg') AND search_drugs returns exactly one result whose drugDescription contains that dose — treat it as automatically confirmed. Set drugUserConfirmed=true, record drugId, and proceed to the next required step (ask for pharmacy ZIP for U65, or call check_drug_coverage for O65). Do NOT present the drug list. Do NOT ask 'Is this the right drug?' Only skip auto-confirm when zero or multiple results match the stated dose.",
+            // MessageParser extracted values — treat as pre-validated input
+            "PARSED INPUT RULE: When session_context contains plan_name or drug_name fields populated by the message parser (not confirmed by a tool result), treat them as strong signals — call get_plans(planName=...) and search_drugs(name=...) immediately on turn 1 without asking the user to confirm the name first. The parser output is the best available extraction from the user's own words."
     );
 
     @RequestMapping(
@@ -219,7 +225,7 @@ public class DrugFormularyMCPServer {
                                                 "minimum", 1,
                                                 "maximum", 100,
                                                 "description", "Search radius in miles from 1 to 100, e.g. 5. Do not put pharmacyNpi here."),
-                                "pharmacyName", Map.of(
+                                        "pharmacyName", Map.of(
                                                 "type", "string",
                                                 "description", "Optional pharmacy chain name filter e.g. Publix Walgreens CVS. Case-insensitive partial match. Pass whenever user specifies a pharmacy preference.")
                                 )
@@ -229,6 +235,10 @@ public class DrugFormularyMCPServer {
                         "Search formulary drugs by name and serviceType. " +
                                 "Use for one or more named drugs after serviceType is known. " +
                                 "Returns drugId values required by check_drug_coverage. " +
+                                "NAME ARG: pass ONLY the bare drug base name — strip dose, strength, form, and route. " +
+                                "Examples: 'Adderall XR 10 mg' -> name='Adderall XR'; 'Ozempic 0.5 mg injection' -> name='Ozempic'; 'metformin 500mg twice daily' -> name='metformin'. " +
+                                "BRAND-TO-GENERIC: resolve common brand names to generics before searching: " +
+                                "Glucophage->metformin, Advil->ibuprofen, Tylenol->acetaminophen, Zocor->simvastatin, Prinivil->lisinopril, Zestril->lisinopril. " +
                                 "IMPORTANT: When the user requests multiple drugs and any search returns multiple " +
                                 "strength/form options, you MUST present ALL ambiguous options grouped by drug name " +
                                 "and collect the user's selections for every drug BEFORE calling check_drug_coverage " +
@@ -241,19 +251,25 @@ public class DrugFormularyMCPServer {
                                         "name", Map.of(
                                                 "type", "string",
                                                 "minLength", 2,
-                                                "description", "Drug name or first 3+ letters, e.g. 'add' for Adderall"),
+                                                "description", "Drug BASE name only — no dose, strength, form, or route. e.g. 'Adderall XR' not 'Adderall XR 10 mg'. Brand names accepted; Java searches generics automatically."),
                                         "serviceType", Map.of(
                                                 "type", "string",
                                                 "enum", List.of("U65", "O65"),
-                                                "description", "Must match the serviceType resolved for the request.")
+                                                "description", "Must match the serviceType resolved from get_plans contextUpdates. If unknown, call get_plans first to resolve serviceType.")
                                 )
                         )),
 
                 toolDef("get_plans",
-                        "Resolve a plan by planName and plan year. " +
-                                "When a parent orchestrator supplies only a plan name, call this once with planName and year; " +
-                                "the MCP server determines whether the matching plan is U65 or O65. " +
-                                "serviceType remains optional for legacy plan-list requests.",
+                        "List available plans for a plan year. " +
+                                "Use when a coverage request needs a planCode and the session lacks one, " +
+                                "or when the user asks to compare or change plans. " +
+                                "Returns planCode, planDescription, and serviceType per plan. " +
+                                "WHEN session_context contains plan_name: pass ONLY year and planName — omit serviceType entirely. " +
+                                "Java will search across O65 and U65, match by name, auto-resolve to one plan, " +
+                                "and return serviceType in contextUpdates — no user selection needed. " +
+                                "Fuzzy name matching is supported: 'blue valu gold', 'Blue Advantage Choice', 'Blue value silver' are all valid planName values. " +
+                                "NEVER ask the user 'Is this U65 or O65?' — Java resolves plan type automatically from the plan name. " +
+                                "WHEN plan_name is NOT in session_context: pass year + serviceType to browse all plans of that type.",
                         Map.of(
                                 "type", "object",
                                 "required", List.of("year"),
@@ -263,14 +279,13 @@ public class DrugFormularyMCPServer {
                                                 "type", "string",
                                                 "pattern", "^20\\d{2}$",
                                                 "description", "Plan year, e.g. '2026'")),
-                                        Map.entry("planName", Map.of(
-                                                "type", "string",
-                                                "minLength", 2,
-                                                "description", "Human-readable plan name from the parent orchestrator or user. Pass this to resolve planCode and serviceType in one call.")),
                                         Map.entry("serviceType", Map.of(
                                                 "type", "string",
                                                 "enum", List.of("U65", "O65"),
-                                                "description", "Optional legacy filter. Omit when planName should determine U65 or O65."))
+                                                "description", "Optional. Provide ONLY when browsing plans without a known plan_name. Omit when planName is passed — Java resolves serviceType from the matched plan.")),
+                                        Map.entry("planName", Map.of(
+                                                "type", "string",
+                                                "description", "Pass when session_context.plan_name is set. Java filters O65+U65 plans by this name, resolves to one planCode, and injects serviceType+planUserConfirmed=true into contextUpdates."))
                                 )
                         )),
 
@@ -298,7 +313,7 @@ public class DrugFormularyMCPServer {
                                         "serviceType", Map.of(
                                                 "type", "string",
                                                 "enum", List.of("U65", "O65"),
-                                                "description", "Must match the serviceType resolved for the request."),
+                                                "description", "Must match the serviceType chosen in start_session."),
                                         "pharmacyNpi", Map.of(
                                                 "type", "string",
                                                 "pattern", "^\\d{10}$",
@@ -312,6 +327,26 @@ public class DrugFormularyMCPServer {
                                 ))
                         )),
 
+                toolDef("resolve_location",
+                        "Convert a city/state location description into a user-confirmed 5-digit ZIP code. " +
+                                "Call this instead of find_pharmacy when the user gave a location name but no explicit ZIP. " +
+                                "Pass locationDescription (e.g. 'Pelham, AL') and suggestedZipCode (your best-guess ZIP). " +
+                                "The tool returns a confirmationQuestion to present to the user before calling find_pharmacy.",
+                        Map.of(
+                                "type", "object",
+                                "required", List.of("locationDescription"),
+                                "additionalProperties", false,
+                                "properties", Map.of(
+                                        "locationDescription", Map.of(
+                                                "type", "string",
+                                                "description", "City/state text the user provided, e.g. 'Pelham, AL' or 'near Birmingham Alabama'."),
+                                        "suggestedZipCode", Map.of(
+                                                "type", "string",
+                                                "pattern", "^\\d{5}$",
+                                                "description", "Your best-guess 5-digit ZIP for the location, to be confirmed by the user.")
+                                )
+                        ))
+                ,
                 toolDef("validate_coverage_readiness",
                         "Check whether all required fields are present before calling check_drug_coverage. " +
                                 "Returns a readiness checklist with specific missing-field guidance. " +
@@ -326,7 +361,7 @@ public class DrugFormularyMCPServer {
                                         Map.entry("serviceType", Map.of(
                                                 "type", "string",
                                                 "enum", List.of("U65", "O65"),
-                                                "description", "Must match the serviceType resolved for the request.")),
+                                                "description", "Must match the serviceType from start_session.")),
                                         Map.entry("drugId", Map.of(
                                                 "type", "string",
                                                 "description", "Provide if available — will be validated.")),
@@ -370,6 +405,7 @@ public class DrugFormularyMCPServer {
                 case "get_plans"          -> toolGetPlans(args);
                 case "check_drug_coverage"-> toolCheckDrugCoverage(args);
                 case "find_pharmacy"      -> toolFindPharmacy(args);
+                case "resolve_location"            -> toolResolveLocation(args);
                 case "validate_coverage_readiness" -> toolValidateCoverageReadiness(args);
                 default -> throw new IllegalArgumentException(
                         "Unknown tool: '" + toolName + "'. Call tools/list to see available tools.");
@@ -391,7 +427,9 @@ public class DrugFormularyMCPServer {
     }
 
     // ======================================================================
-    //  TOOL 1 â€” search_drugs
+    //  TOOL 0 â€” start_session
+    // ======================================================================
+    //  TOOL 1 — search_drugs
     //  Wraps: GET druglookup/api/v2/drug/search?name=add&serviceType=U65
     // ======================================================================
 
@@ -472,7 +510,7 @@ public class DrugFormularyMCPServer {
         } else {
             StringBuilder sb = new StringBuilder();
             sb.append("Found ").append(drugs.size()).append(" options for '").append(name)
-              .append("'. Please select the strength and form you need:\n");
+                    .append("'. Please select the strength and form you need:\n");
             for (int i = 0; i < drugs.size(); i++) {
                 sb.append(i + 1).append(". ").append(drugs.get(i).get("drugDescription")).append("\n");
             }
@@ -496,7 +534,7 @@ public class DrugFormularyMCPServer {
                 options,
                 selectionRequired
                         ? List.of(askUserAction("Ask which drug option matches the member's medication."))
-                        : List.of(nextToolAction("get_plans", "Resolve the member's plan to planCode and serviceType.", List.of("year", "planName")))
+                        : List.of(nextToolAction("get_plans", "Resolve the member's plan to planCode.", List.of("year", "serviceType")))
         ));
         return response;
     }
@@ -507,43 +545,107 @@ public class DrugFormularyMCPServer {
     // ======================================================================
 
     private Object toolGetPlans(Map<String, Object> args) throws Exception {
-        String year        = require(args, "year");
+        // year and serviceType are required UNLESS planName alone is provided for cross-type resolution.
+        // When the Python sub-agent passes only planName (authenticated plan lookup), we search all types.
+        String year        = optional(args, "year", null);
         String serviceType = optional(args, "serviceType", null);
-        String planName    = optional(args, "planName", null);
+        String planName    = optional(args, "planName", null);  // optional name-filter from parent agent
+
+        // Require at least year+serviceType OR planName
+        if ((year == null || year.isBlank()) && (planName == null || planName.isBlank())) {
+            throw new IllegalArgumentException("Required argument 'year' is missing or blank.");
+        }
+        if ((serviceType == null || serviceType.isBlank()) && (planName == null || planName.isBlank())) {
+            throw new IllegalArgumentException("Required argument 'serviceType' is missing or blank.");
+        }
+        // Normalize serviceType when provided
+        if (serviceType != null) {
+            serviceType = serviceType.toUpperCase();
+        }
 
         log.debug("get_plans: year={} serviceType={} planName={}", year, serviceType, planName);
 
-        List<Map<String, Object>> planList = new ArrayList<>();
-        if (serviceType != null && !serviceType.isBlank()) {
-            planList.addAll(lookupPlanMaps(year, serviceType));
+        Collection<PlanInfo> plans;
+        if (serviceType != null && !serviceType.isBlank() && year != null && !year.isBlank()) {
+            plans = plansInfoService.lookupPlans(
+                    year,
+                    PlanLookupCriteria.SERVICE_TYPE,
+                    new String[]{ serviceType }
+            );
         } else {
-            planList.addAll(lookupPlanMaps(year, SERVICE_TYPE_U65));
-            planList.addAll(lookupPlanMaps(year, SERVICE_TYPE_O65));
+            // planName-only lookup: search across U65 and O65 for the current year
+            String resolvedYear = (year != null && !year.isBlank()) ? year : String.valueOf(java.time.Year.now().getValue());
+            Collection<PlanInfo> u65Plans = plansInfoService.lookupPlans(resolvedYear, PlanLookupCriteria.SERVICE_TYPE, new String[]{"U65"});
+            Collection<PlanInfo> o65Plans = plansInfoService.lookupPlans(resolvedYear, PlanLookupCriteria.SERVICE_TYPE, new String[]{"O65"});
+            List<PlanInfo> combined = new ArrayList<>();
+            if (u65Plans != null) combined.addAll(u65Plans);
+            if (o65Plans != null) combined.addAll(o65Plans);
+            plans = combined;
+            year = resolvedYear;
         }
+
+        if (plans == null || plans.isEmpty()) {
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("found", false);
+            response.put("year", year);
+            response.put("serviceType", serviceType);
+            response.put("message", "No plans found for year=" + year + " serviceType=" + serviceType);
+            response.put("plans", Collections.emptyList());
+            response.put("agent", agentEnvelope(
+                    "get_plans",
+                    "not_found",
+                    "No plans were found for the selected year and service type.",
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction("Ask for a different plan year or plan type."))
+            ));
+            return response;
+        }
+
+        // Capture final effective serviceType and year for closure use below
+        final String effectiveServiceType = serviceType;
+        final String effectiveYear = year;
+
+        List<Map<String, Object>> planList = plans.stream()
+                .filter(p -> !p.isOnExchange())
+                .map(p -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("planCode",        p.getPlanId());
+                    m.put("planName",        p.getPlanDescription()); // alias for Python sub-agent matching
+                    m.put("planDescription", p.getPlanDescription());
+                    m.put("productCode",     p.getProductCode());
+                    // serviceType per plan — authoritative for Python sub-agent O65/U65 routing.
+                    // Use the plan's own service type when available (cross-type lookup),
+                    // otherwise fall back to the requested serviceType filter.
+                    String planSvcType = (p.getServiceType() != null && !p.getServiceType().isBlank())
+                            ? p.getServiceType().toUpperCase()
+                            : (effectiveServiceType != null ? effectiveServiceType : "");
+                    m.put("serviceType", planSvcType);
+                    m.put("year",        effectiveYear);
+                    return m;
+                })
+                .collect(Collectors.toList());
 
         if (planList.isEmpty()) {
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("found", false);
             response.put("year", year);
-            if (serviceType != null && !serviceType.isBlank()) {
-                response.put("serviceType", serviceType);
-            }
-            response.put("message", "No plans found for year=" + year + planSearchScope(serviceType, planName));
+            response.put("serviceType", serviceType);
+            response.put("message", "No off-exchange plans found for year=" + year + " serviceType=" + serviceType);
             response.put("plans", Collections.emptyList());
             response.put("agent", agentEnvelope(
-                    "get_plans",
-                    "not_found",
-                    "No plans were found for the selected year and plan search.",
-                    false,
-                    Collections.emptyMap(),
-                    Collections.emptyList(),
-                    List.of(askUserAction("Ask for a different plan name or plan year."))
+                    "get_plans", "not_found",
+                    "No off-exchange plans were found for the selected year and service type.",
+                    false, Collections.emptyMap(), Collections.emptyList(),
+                    List.of(askUserAction("Ask for a different plan year or plan type."))
             ));
             return response;
         }
 
-        // Optional planName filter from the parent orchestrator. This is the
-        // plan-name fast path: callers do not need to know U65/O65 up front.
+        // Optional planName filter (from parent agent context) 
+        // Narrows the list before presenting options; eliminates the Python-side
+        // _resolve_plan_name_from_results() resolver.
         boolean planNameFiltered = false;
         if (planName != null && !planName.isBlank()) {
             String needle = planName.toLowerCase();
@@ -555,63 +657,69 @@ public class DrugFormularyMCPServer {
                 planNameFiltered = true;
                 log.debug("get_plans: planName filter '{}' narrowed list to {} plan(s)", planName, filtered.size());
             } else {
-                Map<String, Object> response = new LinkedHashMap<>();
-                response.put("found", false);
-                response.put("year", year);
-                response.put("planNameFilter", planName);
-                response.put("message", "No plans matched planName=" + planName + " for year=" + year + planSearchScope(serviceType, null));
-                response.put("plans", Collections.emptyList());
-                response.put("agent", agentEnvelope(
-                        "get_plans", "not_found",
-                        "No plan matched the provided plan name.",
-                        false, Collections.emptyMap(), Collections.emptyList(),
-                        List.of(askUserAction("Ask the member to confirm the exact plan name."))
-                ));
-                return response;
+                log.warn("get_plans: planName filter '{}' matched no plans â€” returning full list", planName);
             }
         }
 
-        List<String> resolvedServiceTypes = planList.stream()
-                .map(p -> String.valueOf(p.get("serviceType")))
-                .distinct()
-                .collect(Collectors.toList());
-        String resolvedServiceType = resolvedServiceTypes.size() == 1 ? resolvedServiceTypes.get(0) : null;
-        boolean isO65 = SERVICE_TYPE_O65.equalsIgnoreCase(resolvedServiceType);
+        // Auto-resolve when planName filter produced exactly one match, or the list
+        // naturally contains only one plan — either way no user selection is needed.
+        boolean selectionRequired = planList.size() != 1;
+
+        // In the cross-type (planName-only) path serviceType may still be null.
+        // When we resolved to exactly one plan, read serviceType authoritatively
+        // from that plan's own field so contextUpdates always carries a valid value.
+        if (serviceType == null || serviceType.isBlank()) {
+            if (!selectionRequired) {
+                // Single resolved plan — read its serviceType directly.
+                Object planSvcType = planList.get(0).get("serviceType");
+                serviceType = (planSvcType != null && !planSvcType.toString().isBlank())
+                        ? planSvcType.toString().toUpperCase() : "";
+            } else if (!planList.isEmpty()) {
+                // Multiple matches — check if they all share one serviceType.
+                long distinctTypes = planList.stream()
+                        .map(p -> String.valueOf(p.getOrDefault("serviceType", "")).toUpperCase())
+                        .filter(s -> !s.isBlank())
+                        .distinct().count();
+                if (distinctTypes == 1) {
+                    serviceType = String.valueOf(
+                            planList.get(0).getOrDefault("serviceType", "")).toUpperCase();
+                }
+                // If mixed (O65+U65 multi-match), leave null — user must pick.
+            }
+        }
+
+        boolean isO65 = SERVICE_TYPE_O65.equalsIgnoreCase(serviceType);
         String nextStep = isO65
                 ? "Ask the member to choose their plan, then check coverage with drugId, planCode, year, and serviceType=O65."
                 : "Ask the member to choose their plan, then check coverage with drugId, planCode, year, serviceType=U65, and pharmacyNpi.";
 
-        // Auto-resolve when planName filter produced exactly one match, or the list
-        // naturally contains only one plan â€” either way no user selection is needed.
-        boolean selectionRequired = planList.size() != 1;
         Map<String, Object> contextUpdates = new LinkedHashMap<>();
         contextUpdates.put("year", year);
-        if (resolvedServiceType != null) {
-            contextUpdates.put("serviceType", resolvedServiceType);
+        if (serviceType != null && !serviceType.isBlank()) {
+            contextUpdates.put("serviceType", serviceType);
         }
         if (!selectionRequired) {
             Map<String, Object> onlyPlan = planList.get(0);
             contextUpdates.put("planCode", onlyPlan.get("planCode"));
             contextUpdates.put("planDescription", onlyPlan.get("planDescription"));
-            contextUpdates.put("serviceType", onlyPlan.get("serviceType"));
-            if (planNameFiltered || serviceType == null || serviceType.isBlank()) {
+            if (planNameFiltered) {
                 contextUpdates.put("planUserConfirmed", true);
             }
         }
 
         List<Map<String, Object>> options = planList.stream()
                 .map(p -> {
-                    String label = planOptionLabel(p);
-                    return option(label, String.valueOf(p.get("planCode")), p);
+                    Map<String, Object> opt = new LinkedHashMap<>();
+                    opt.put("label", String.valueOf(p.get("planDescription")));
+                    opt.put("value", String.valueOf(p.get("planCode")));
+                    return opt;
                 })
                 .collect(Collectors.toList());
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("found", true);
         response.put("year", year);
-        if (resolvedServiceType != null) {
-            response.put("serviceType", resolvedServiceType);
-        }
+        response.put("serviceType", serviceType);
         response.put("totalPlans", planList.size());
         if (planNameFiltered) {
             response.put("planNameFilter", planName);
@@ -619,21 +727,19 @@ public class DrugFormularyMCPServer {
         response.put("nextStep", selectionRequired ? "Ask the member to choose a plan option." : nextStep);
         // Pre-render a plain-English summary for the Python fallback_answer() to use directly.
         String plansHumanSummary = planList.isEmpty()
-                ? "No plans found in " + year + "."
+                ? "No plans found for " + serviceType + " in " + year + "."
                 : planList.size() == 1
-                        ? "Found 1 plan in " + year + "."
-                        : "Found " + planList.size() + " matching plans in " + year + ". Please select one.";
+                  ? "Found 1 plan for " + serviceType + " in " + year + "."
+                  : "Found " + planList.size() + " plans for " + serviceType + " in " + year + ". Please select one.";
         response.put("humanSummary", plansHumanSummary);
-        response.put("plans", planList);
-        response.put("responseOptions", options);
         response.put("agent", agentEnvelope(
                 "get_plans",
                 selectionRequired ? "selection_required" : "resolved",
                 selectionRequired
                         ? "Multiple plans found. Ask the member to choose the exact plan."
                         : (planNameFiltered
-                                ? "Plan auto-resolved via planName filter â€” no user selection needed."
-                                : "Plan resolved to a single planCode."),
+                           ? "Plan auto-resolved via planName filter â€” no user selection needed."
+                           : "Plan resolved to a single planCode."),
                 selectionRequired,
                 contextUpdates,
                 options,
@@ -642,51 +748,6 @@ public class DrugFormularyMCPServer {
                         : List.of(nextToolAction("check_drug_coverage", "Check coverage after drugId and planCode are known.", List.of("drugId", "planCode", "year", "serviceType")))
         ));
         return response;
-    }
-
-    private List<Map<String, Object>> lookupPlanMaps(String year, String serviceType) throws Exception {
-        Collection<PlanInfo> plans = plansInfoService.lookupPlans(
-                year,
-                PlanLookupCriteria.SERVICE_TYPE,
-                new String[]{ serviceType }
-        );
-        if (plans == null || plans.isEmpty()) {
-            return Collections.emptyList();
-        }
-        return plans.stream()
-                .filter(p -> !p.isOnExchange())
-                .map(p -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("planCode",        p.getPlanId());
-                    m.put("planDescription", p.getPlanDescription());
-                    m.put("productCode",     p.getProductCode());
-                    m.put("serviceType",     serviceType);
-                    m.put("planYear",        year);
-                    m.put("onExchange",      p.isOnExchange());
-                    return m;
-                })
-                .collect(Collectors.toList());
-    }
-
-    private String planSearchScope(String serviceType, String planName) {
-        List<String> pieces = new ArrayList<>();
-        if (serviceType != null && !serviceType.isBlank()) {
-            pieces.add("serviceType=" + serviceType);
-        }
-        if (planName != null && !planName.isBlank()) {
-            pieces.add("planName=" + planName);
-        }
-        return pieces.isEmpty() ? "" : " (" + String.join(", ", pieces) + ")";
-    }
-
-    private String planOptionLabel(Map<String, Object> plan) {
-        String description = String.valueOf(plan.get("planDescription"));
-        String serviceType = String.valueOf(plan.get("serviceType"));
-        Object onExchange = plan.get("onExchange");
-        if (SERVICE_TYPE_U65.equalsIgnoreCase(serviceType) && onExchange instanceof Boolean) {
-            return description + (Boolean.TRUE.equals(onExchange) ? " on-exchange" : " off-exchange");
-        }
-        return description;
     }
 
     // ======================================================================
@@ -780,7 +841,7 @@ public class DrugFormularyMCPServer {
                     Collections.emptyList(),
                     List.of(
                             nextToolAction("search_drugs", "Try a different drug selection.", List.of("name", "serviceType")),
-                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "planName"))
+                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "serviceType"))
                     )
             ));
             return response;
@@ -799,6 +860,56 @@ public class DrugFormularyMCPServer {
         PlanDTO plan = enriched.getPlans().get(0);
 
         return buildCoverageResponse(plan, drugId, planCode, year, serviceType, pharmacyNpi);
+    }
+
+    // ======================================================================
+    //  TOOL 5 â€” resolve_location
+    //  Converts a city/state description into a confirmed ZIP code.
+    //  The agent calls this tool instead of encoding the ZIP confirmation
+    //  workflow in the ToolSelectionSignature prompt (~30 saved token lines).
+    // ======================================================================
+
+    private Object toolResolveLocation(Map<String, Object> args) {
+        String locationDescription = require(args, "locationDescription");
+        String suggestedZipCode    = optional(args, "suggestedZipCode", null);
+
+        log.debug("resolve_location: location={} suggestedZip={}", locationDescription, suggestedZipCode);
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("locationDescription", locationDescription);
+
+        if (suggestedZipCode != null && !suggestedZipCode.isBlank()) {
+            // Return the confirmation question so the agent can ask the user.
+            String question = "For " + locationDescription + " I believe the ZIP code is "
+                    + suggestedZipCode + " â€” is that correct? If not, please type the correct 5-digit ZIP code.";
+            response.put("suggestedZipCode", suggestedZipCode);
+            response.put("confirmationQuestion", question);
+            response.put("zipConfirmed", false);
+            response.put("agent", agentEnvelope(
+                    "resolve_location",
+                    "confirmation_required",
+                    question,
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction(question))
+            ));
+        } else {
+            // No ZIP available at all â€” ask the user directly.
+            String question = "What is the 5-digit ZIP code for " + locationDescription + "?";
+            response.put("zipConfirmed", false);
+            response.put("confirmationQuestion", question);
+            response.put("agent", agentEnvelope(
+                    "resolve_location",
+                    "zip_required",
+                    question,
+                    false,
+                    Collections.emptyMap(),
+                    Collections.emptyList(),
+                    List.of(askUserAction(question))
+            ));
+        }
+        return response;
     }
 
     // ======================================================================
@@ -838,15 +949,15 @@ public class DrugFormularyMCPServer {
 
         List<String> nameTokens = (pharmacyNameFilter != null && !pharmacyNameFilter.isBlank())
                 ? Arrays.stream(pharmacyNameFilter.split(","))
-                        .map(String::trim).map(String::toLowerCase)
-                        .filter(t -> !t.isEmpty()).collect(Collectors.toList())
+                .map(String::trim).map(String::toLowerCase)
+                .filter(t -> !t.isEmpty()).collect(Collectors.toList())
                 : Collections.emptyList();
 
         List<PharmacyDTO> filteredPharmacies = !nameTokens.isEmpty()
                 ? pharmacies.stream()
-                        .filter(p -> p.getPharmacyName() != null && nameTokens.stream()
-                                .anyMatch(t -> p.getPharmacyName().toLowerCase().contains(t)))
-                        .collect(Collectors.toList())
+                .filter(p -> p.getPharmacyName() != null && nameTokens.stream()
+                        .anyMatch(t -> p.getPharmacyName().toLowerCase().contains(t)))
+                .collect(Collectors.toList())
                 : pharmacies;
 
         if (filteredPharmacies.isEmpty() && !pharmacies.isEmpty()) {
@@ -898,8 +1009,8 @@ public class DrugFormularyMCPServer {
         String pharmacyHumanSummary = pharmacyList.isEmpty()
                 ? "No pharmacies found near ZIP " + zipCode + " within " + radiusMiles + " miles."
                 : pharmacyList.size() == 1
-                        ? "Found 1 pharmacy near ZIP " + zipCode + " within " + radiusMiles + " miles."
-                        : "Found " + pharmacyList.size() + " pharmacies near ZIP " + zipCode + " within " + radiusMiles + " miles. Please select one.";
+                  ? "Found 1 pharmacy near ZIP " + zipCode + " within " + radiusMiles + " miles."
+                  : "Found " + pharmacyList.size() + " pharmacies near ZIP " + zipCode + " within " + radiusMiles + " miles. Please select one.";
         response.put("humanSummary", pharmacyHumanSummary);
         response.put("agent", agentEnvelope(
                 "find_pharmacy",
@@ -960,7 +1071,7 @@ public class DrugFormularyMCPServer {
                     Collections.emptyList(),
                     List.of(
                             nextToolAction("search_drugs", "Try a different drug selection.", List.of("name", "serviceType")),
-                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "planName"))
+                            nextToolAction("get_plans", "Try a different plan selection.", List.of("year", "serviceType"))
                     )
             ));
             return response;
@@ -1079,7 +1190,7 @@ public class DrugFormularyMCPServer {
     }
 
     // ======================================================================
-    //  TOOL 5 — validate_coverage_readiness
+    //  TOOL 6 — validate_coverage_readiness
     //  Lightweight pre-check before check_drug_coverage.
     //  No external calls — pure field validation.
     // ======================================================================
@@ -1126,7 +1237,7 @@ public class DrugFormularyMCPServer {
                 "validate_coverage_readiness",
                 ready ? "ready" : "not_ready",
                 ready ? "All required fields are present. Proceed with check_drug_coverage."
-                      : "Missing required fields: " + String.join(", ", missing) + ". " + nextAction + ".",
+                        : "Missing required fields: " + String.join(", ", missing) + ". " + nextAction + ".",
                 false,
                 Collections.emptyMap(),
                 Collections.emptyList(),
@@ -1276,7 +1387,7 @@ public class DrugFormularyMCPServer {
                     List.of("drugId", "planCode", "year", "serviceType")
             ));
         }
-        actions.add(nextToolAction("get_plans", "Optionally compare this drug on another plan.", List.of("year", "planName")));
+        actions.add(nextToolAction("get_plans", "Optionally compare this drug on another plan.", List.of("year", "serviceType")));
         actions.add(nextToolAction("search_drugs", "Optionally look up a different drug.", List.of("name", "serviceType")));
         return actions;
     }
@@ -1362,20 +1473,23 @@ public class DrugFormularyMCPServer {
                 ));
                 metadata.put("x-agent-hints", List.of(
                         "If the user gives only ZIP or only radius, ask for the missing field.",
-                        "ZIP code rule: zipCode MUST be a user-confirmed 5-digit ZIP. If the user gave city/state but no explicit ZIP, ask for the ZIP before calling find_pharmacy.",
+                        "ZIP code rule: zipCode MUST be user-confirmed 5-digit digits. If user gave city+state but no explicit ZIP, use resolve_location tool first -- it surfaces a suggested ZIP for user confirmation before find_pharmacy is called. NEVER pass an unconfirmed inferred ZIP directly to zipCode.",
                         "INPUT DETECTION - ZIP: When the user's entire message is a 5-digit number (e.g. 35124, 90210), treat it as a ZIP code answer and call find_pharmacy immediately with that zipCode -- do NOT ask for clarification.",
                         "INPUT DETECTION - ZIP IN SELECTION MESSAGE: When the user provides drug strength/form selections AND a 5-digit ZIP code in the same message (e.g. 'Adderall XR 10MG and Lipitor 10MG and the zipcode is 35124'), extract the ZIP immediately and call find_pharmacy with it in the same planning round. Do NOT ask for the ZIP again -- it has already been provided.",
                         "INPUT DETECTION - RADIUS: When the user's message is a 1 or 2 digit number (e.g. 5, 10, 25) in the context of a pharmacy search where ZIP is already known, treat it as a radius in miles and call find_pharmacy immediately.",
                         "INPUT DETECTION - ZIP+RADIUS: When the user provides both a 5-digit ZIP and a 1-2 digit number in one message (e.g. 35124 10 miles), extract both and call find_pharmacy with zipCode and radius immediately.",
-                        "For O65, do not call this tool.",
+                        "For O65, do not call this tool. O65/Medicare plans resolve pharmacy internally — calling find_pharmacy for O65 is always wrong.",
                         "ORDERING: NEVER call find_pharmacy and check_drug_coverage in the same planning round as find_pharmacy -- the user must select a pharmacy from results first.",
-                        "When user names a pharmacy chain (e.g. Walgreens, CVS, Publix), ALWAYS pass pharmacyName in the args -- it is a filter, not an NPI.",
+                        "When user names a pharmacy chain (e.g. Walgreens, CVS, Publix, Walmart, Rite Aid, Costco, Kroger, Target, Sam's Club), ALWAYS pass pharmacyName in the args -- it is a name filter, not an NPI. Accepted chains: Walgreens, CVS, Publix, Walmart, Rite Aid, Costco, Kroger, Target, Sam's Club.",
                         "NEVER auto-select a pharmacyNpi the user did not explicitly name or confirm. Exception: if find_pharmacy returned exactly one match for the user-named chain, use it directly.",
                         "POST-SELECTION: After the user selects or names a specific pharmacy from the presented list (e.g. 'WALGREENS - 3340 PELHAM PKWY' or 'the first one' or 'Walgreens'), treat that as the confirmed pharmacyNpi and IMMEDIATELY call check_drug_coverage in that SAME planning round. Do NOT announce 'I am now checking' and wait. Do NOT ask for another confirmation. The user's pharmacy selection IS the trigger — proceed directly to check_drug_coverage.",
                         "After find_pharmacy presents results, the ONLY valid next user action is pharmacy selection. When the user selects, call check_drug_coverage immediately — never loop back to find_pharmacy.",
                         "SKIP IF CONFIRMED: If session_context already contains pharmacyUserConfirmed=true and pharmacyNpi is present, do NOT call this tool unless the user explicitly asked to change their pharmacy. The pharmacy is already selected — proceed directly to check_drug_coverage.",
                         "COMBINED DRUG+ZIP MESSAGE: When the user provides drug strength selections AND a 5-digit ZIP code in the same message (e.g. 'Adderall XR 10MG and the zip is 35124'), record all resolved drugIds from the selections AND call find_pharmacy with the extracted ZIP in the SAME planning round. Do NOT insert an extra turn asking for the ZIP — it was already provided in this message.",
-                        "DRUG-SELECTION-WITH-ZIP: When context_json contains pending_input.type='drug_selected_with_zip' with a zipCode value, call find_pharmacy with that zipCode and radius=5 immediately in the same planning round — do NOT ask the user for the ZIP again. The drug (drugId) is already confirmed; only pharmacy selection remains."
+                        "DRUG-SELECTION-WITH-ZIP: When context_json contains pending_input.type='drug_selected_with_zip' with a zipCode value, call find_pharmacy with that zipCode and radius=5 immediately in the same planning round — do NOT ask the user for the ZIP again. The drug (drugId) is already confirmed; only pharmacy selection remains.",
+                        "MULTI-PHARMACY COMPARISON: When the user asks to compare coverage across multiple pharmacies (e.g. 'check at Walgreens and CVS', 'which pharmacy is cheapest?', 'compare all nearby pharmacies', 'both of those', 'all of them'), resolve all requested pharmacyNpi values from optionHistory.find_pharmacy if already present. If the named chains are NOT yet in optionHistory, call find_pharmacy first to get the list, present it, and wait for the user to confirm which ones before running the coverage batch. NEVER fabricate pharmacyNpi values.",
+                        "MULTI-PHARMACY NPI LIST: When running a multi-pharmacy coverage comparison, record all NPIs used in session_context_updates as pharmacyNpiList=[npi1, npi2, ...] for audit. Set pharmacyNpi to the first (primary) confirmed NPI and pharmacyUserConfirmed=true.",
+                        "PHARMACY CHANGE: When the user says 'different pharmacy', 'try CVS instead', 'switch pharmacy', 'use another one', 'change my pharmacy', or names a chain different from the confirmed one — clear pharmacyNpi from planning context and call find_pharmacy again with the same ZIP or ask for a new ZIP. NEVER call check_drug_coverage with the old pharmacyNpi after a pharmacy change request."
                 ));
                 metadata.put("x-display", Map.of(
                         "optionSource", "result.pharmacies",
@@ -1421,8 +1535,7 @@ public class DrugFormularyMCPServer {
                 ));
                 metadata.put("x-agent-hints", List.of(
                         "For multi-drug requests, call once per drug name in the same round.",
-                        "If serviceType is unknown and session_context.planName or pendingPlanName is present, call get_plans with planName and year first so MCP resolves U65/O65.",
-                        "If serviceType is unknown and no plan name is available, ask for the plan name or U65/O65 before searching.",
+                        "If serviceType is unknown, ask for U65 or O65 before searching.",
                         "NAME ARG: Pass ONLY the bare drug name â€” strip dosage, strength, form, route. Examples: 'adderall 10 mg' -> name='adderall'; 'Ozempic 0.5 mg injection' -> name='ozempic'.",
                         "MULTI-DRUG BATCH: When user selects a variant for one drug in a multi-drug session, emit check_drug_coverage for ALL drugs in that batch whose drugId is resolved.",
                         "When search_drugs returns a single result with bestMatch=true in the response, use that drugId directly without asking the user to confirm.",
@@ -1450,7 +1563,6 @@ public class DrugFormularyMCPServer {
                                 "found", Map.of("type", "boolean"),
                                 "year", Map.of("type", "string"),
                                 "serviceType", Map.of("type", "string", "enum", List.of("U65", "O65")),
-                                "planNameFilter", Map.of("type", "string"),
                                 "totalPlans", Map.of("type", "integer"),
                                 "responseOptions", Map.of("type", "array", "items", Map.of("type", "object")),
                                 "agent", Map.of("type", "object"),
@@ -1469,26 +1581,25 @@ public class DrugFormularyMCPServer {
                         )
                 ));
                 metadata.put("examples", List.of(
-                        Map.of("user", "Is Eliquis covered on Blue Advantage Complete?", "call", Map.of(
-                                "tool", "get_plans",
-                                "args", Map.of("year", "2026", "planName", "Blue Advantage Complete")
-                        )),
                         Map.of("user", "2026 Medicare plans", "call", Map.of(
                                 "tool", "get_plans",
                                 "args", Map.of("year", "2026", "serviceType", "O65")
                         ))
                 ));
-                metadata.put("x-agent-hints", List.of(
-                        "Use a configured default coverage year when the user does not specify a year.",
-                        "If session_context.planName or pendingPlanName is present and planCode/serviceType are not resolved, call get_plans once with planName and year before search_drugs.",
-                        "Do NOT call get_plans separately for U65 and O65 to classify a plan name -- this Java MCP tool determines the matching serviceType.",
-                        "Do NOT call get_plans if planCode is already confirmed in session_context (planUserConfirmed=true) -- the plan is already resolved.",
-                        "ORDERING: NEVER call get_plans and check_drug_coverage in the same planning round — the user must select a plan from results first.",
-                        "NEVER silently read planCode from session context without explicit user selection or planName auto-match via the planName arg.",
-                        "Pass planName arg when session_context.planName or session_context.plan_name is set. Java will auto-resolve to planCode and serviceType when exactly one plan matches and inject planUserConfirmed=true into agent.contextUpdates.",
-                        "Exception for plan auto-match fast-path: if get_plans returns agent.contextUpdates.planUserConfirmed=true, the planCode is confirmed and can be used in the next round for check_drug_coverage.",
-                        "SKIP IF CONFIRMED: If session_context already contains planUserConfirmed=true AND planCode is present, do NOT call this tool. Use the confirmed planCode directly as an argument to check_drug_coverage. Re-calling get_plans when the plan is already confirmed will present the user with a redundant plan selection list and break the conversation flow."
-                ));
+                        metadata.put("x-agent-hints", List.of(
+                                "Use a configured default coverage year when the user does not specify a year. NEVER ask the user for the year.",
+                                "Do NOT call get_plans if planCode is already confirmed in session_context (planUserConfirmed=true) -- the plan is already resolved.",
+                                "ORDERING: NEVER call get_plans and check_drug_coverage in the same planning round — the user must select a plan from results first.",
+                                "NEVER silently read planCode from session context without explicit user selection or plan_name auto-match via the planName arg.",
+                                "Pass planName arg when session_context.plan_name is set — Java will auto-resolve to planCode when exactly one plan matches and inject planUserConfirmed=true into agent.contextUpdates.",
+                                "Exception for plan auto-match fast-path: if get_plans returns agent.contextUpdates.planUserConfirmed=true, the planCode is confirmed and can be used in the next round for check_drug_coverage.",
+                                "SKIP IF CONFIRMED: If session_context already contains planUserConfirmed=true AND planCode is present, do NOT call this tool. Use the confirmed planCode directly as an argument to check_drug_coverage. Re-calling get_plans when the plan is already confirmed will present the user with a redundant plan selection list and break the conversation flow.",
+                                "FUZZY PLAN NAME: Accepted planName variations — 'blue valu gold' (typo OK), 'BCBS Gold', 'BlueCross BlueShield PPO', 'Patriot Gold Advantage', 'Medicare Advantage', 'Humana Gold Plus', 'my employer plan'. Java performs case-insensitive partial match across all plan descriptions.",
+                                "PLAN TYPE RESOLUTION: NEVER ask 'Is this a U65 or O65 plan?' — omit serviceType entirely when planName is passed. Java resolves U65/O65 from the matched plan record and returns it in agent.contextUpdates.serviceType.",
+                                "VAGUE PLAN NAME: If user says only 'my insurance' or 'my plan' (no specific name), ask ONCE: 'What is the name of your health insurance plan?' — do not call get_plans with a blank or vague name.",
+                                "PLAN NAME FROM MESSAGE: If session_context.plan_name was extracted from the user's message by MessageParser, pass it directly as planName without asking the user to confirm it first."
+                        ));
+                
                 metadata.put("x-display", Map.of(
                         "optionSource", "result.plans",
                         "option_source", "result.plans",
@@ -1534,30 +1645,44 @@ public class DrugFormularyMCPServer {
                 ));
                 metadata.put("x-agent-hints", List.of(
                         "U65 PRECONDITION — PHARMACY REQUIRED: If serviceType=U65 and pharmacyNpi is NOT present and confirmed in session_context, you MUST NOT call check_drug_coverage. Instead: (1) ask the user 'What is the 5-digit ZIP code for the pharmacy where you fill your prescriptions?', (2) call find_pharmacy with that ZIP, (3) present the pharmacy options to the user, (4) wait for the user to select one. Only after pharmacyNpi is confirmed from find_pharmacy results may you call check_drug_coverage.",
-                        "Never call this with a drug name; use search_drugs first to resolve drugId.",
+                        "Never call this with a drug name; use search_drugs first to resolve drugId. drugId must be an NDC string matching pattern \\d{4,5}-\\d{3,4}-\\d{1,2} (e.g. '57844-0105-01').",
                         "Never call this with a plan name; use get_plans first to resolve planCode.",
-                        "For U65, pharmacyNpi MUST come from find_pharmacy results — the user must select a pharmacy first. NEVER guess or fabricate this value.",
-                        "For O65, omit pharmacyNpi; the tool uses the configured O65 default NPI internally.",
+                        "For U65, pharmacyNpi MUST come from find_pharmacy results in this session — the user must have selected a pharmacy first. NEVER guess, infer, or fabricate this value.",
+                        "For O65, omit pharmacyNpi entirely — do not pass null or empty string. The tool uses the configured O65 default NPI internally. Passing pharmacyNpi for O65 will cause incorrect pricing.",
+                        "O65 FAST PATH: For O65/Medicare plans, call check_drug_coverage immediately after drugId and planCode are confirmed — no pharmacy step needed. Do not call find_pharmacy for O65.",
                         "CONFIRMATION DETECTION: When the user responds with a confirmation word (yes, yeah, ok, okay, sure, go ahead, confirm, correct, sounds good, absolutely, proceed) after the agent offered to check coverage, and all required fields are present in session_context, call check_drug_coverage IMMEDIATELY without asking again.",
                         "PHARMACY-SELECTION TRIGGER: When the user's message is a pharmacy name, label, or selection from the find_pharmacy results (e.g. 'WALGREENS - 3340 PELHAM PKWY', 'the Walgreens', 'first one', 'Publix on Huntley'), and drugId and planCode are already in session_context, treat the selected pharmacy's NPI as confirmed and call check_drug_coverage IMMEDIATELY in the same planning round. Do NOT announce 'I am now checking' — just call the tool.",
-                        "MULTI-DRUG: When multiple drugIds are confirmed, emit one check_drug_coverage call per drug in the SAME planning round (one entry per drug in the calls array). Never split across rounds. drugId must be a plain string per call, never a list.",
+                        "MULTI-DRUG: When multiple drugIds are confirmed, emit one check_drug_coverage call per drug in the SAME planning round (one entry per drug in the calls array). Never split across rounds. drugId must be a plain string per call, never a list. Report ALL drug coverage results in a single response — silently omitting any drug is NEVER acceptable.",
+                        "MULTI-PHARMACY COVERAGE: When running coverage for the same drug across multiple pharmacies (comparison flow), emit one check_drug_coverage call per pharmacyNpi in the SAME planning round. All calls share the same drugId and planCode. pharmacyNpi values MUST come from find_pharmacy optionHistory — never fabricated. Present results as a comparison table highlighting the lowest-cost option.",
                         "POST-RUN: After check_drug_coverage runs, the next response MUST report the actual coverage findings. NEVER respond with 'I'm ready to check' or any re-confirmation question.",
                         "VALIDATION: Call validate_coverage_readiness first if unsure whether all required fields are present.",
                         "DRUG SELECTION IS THE TRIGGER: When the user selects a specific drug strength/form from a numbered list AND plan and pharmacy are already confirmed in session_context, that selection alone is sufficient to trigger check_drug_coverage immediately — do NOT ask 'Would you like me to check coverage for [drug name]?' The selection IS the confirmation. Emit check_drug_coverage in the same planning round as the drug selection acknowledgment.",
-                        "COVERAGE CONFIRMATION FAST PATH: When context_json contains pending_input.type='coverage_confirmation' with a 'calls' array, execute EVERY call in that array in a SINGLE planning round with done=true. Do not ask the user again, do not re-plan, do not reduce the call count. Each call entry has confirmed drugId, planCode, pharmacyNpi, year, and serviceType — use them exactly as provided."
+                        "COVERAGE CONFIRMATION FAST PATH: When context_json contains pending_input.type='coverage_confirmation' with a 'calls' array, execute EVERY call in that array in a SINGLE planning round with done=true. Do not ask the user again, do not re-plan, do not reduce the call count. Each call entry has confirmed drugId, planCode, pharmacyNpi, year, and serviceType — use them exactly as provided.",
+                        "NEW DRUG MID-SESSION: When drugUserConfirmed=true already and the user asks about a completely different drug, reset drugId and drugUserConfirmed in planning context. Keep planCode, serviceType, and pharmacyNpi (U65) — only the drug needs to be re-resolved via search_drugs."
                 ));
                 List<String> coverageDisplayFields = List.of(
                         "coverageDisplay",
-                                "tierDescription",
-                                "utilizationManagement",
-                                "planPricing",
-                                "pricingNote",
-                                "genericEquivalent",
-                                "brandEquivalent"
+                        "tierDescription",
+                        "utilizationManagement",
+                        "planPricing",
+                        "pricingNote",
+                        "genericEquivalent",
+                        "brandEquivalent"
                 );
                 metadata.put("x-display", Map.of(
                         "coverageFields", coverageDisplayFields,
                         "coverage_fields", coverageDisplayFields
+                ));
+            }
+            case "resolve_location" -> {
+                metadata.put("x-agent-hints", List.of(
+                        "WHEN TO CALL: Call resolve_location ONLY when the user provides a city/state location (e.g. 'Pelham AL', 'near Birmingham', 'downtown Hoover') but NO explicit 5-digit ZIP code. Do NOT call when the user has already given a ZIP — use that ZIP directly with find_pharmacy.",
+                        "NEVER infer or fabricate a ZIP code and pass it directly to find_pharmacy without user confirmation. resolve_location surfaces a suggested ZIP for the user to confirm first.",
+                        "AFTER CALL: Present the confirmationQuestion from the response to the user. Wait for the user to confirm or correct the ZIP before calling find_pharmacy.",
+                        "If user confirms the suggested ZIP, call find_pharmacy with it. If user provides a different ZIP, call find_pharmacy with the user's corrected ZIP.",
+                        "suggestedZipCode arg: provide your best-guess 5-digit ZIP for the described location. If you have no guess, omit the arg — the tool will ask the user directly for the ZIP.",
+                        "ORDERING: resolve_location must always precede find_pharmacy when city/state is given. Never call both in the same planning round.",
+                        "SKIP: If session_context already contains lastPharmacyZip, skip resolve_location entirely — the ZIP is already confirmed. Call find_pharmacy directly with lastPharmacyZip."
                 ));
             }
             case "validate_coverage_readiness" -> {
@@ -1565,7 +1690,11 @@ public class DrugFormularyMCPServer {
                         "Call before check_drug_coverage to verify all required fields are present.",
                         "If ready=false, follow nextAction before proceeding to check_drug_coverage.",
                         "cost: lightweight — no external lookups, pure validation.",
-                        "Field names in response (drugUserConfirmed, planUserConfirmed, pharmacyUserConfirmed) mirror session_context flag names."
+                        "Field names in response (drugUserConfirmed, planUserConfirmed, pharmacyUserConfirmed) mirror session_context flag names exactly — use them as-is when updating session_context.",
+                        "U65 readiness requires: drugUserConfirmed=true AND planUserConfirmed=true AND pharmacyUserConfirmed=true. All three must be true.",
+                        "O65 readiness requires: drugUserConfirmed=true AND planUserConfirmed=true. pharmacyUserConfirmed is NOT required for O65.",
+                        "When ready=true, call check_drug_coverage immediately — do NOT ask the user to confirm again.",
+                        "When ready=false and missing=['pharmacyNpi'], ask for ZIP and call find_pharmacy. When missing=['drugId'], call search_drugs. When missing=['planCode'], call get_plans."
                 ));
                 metadata.put("outputSchema", Map.of(
                         "type", "object",

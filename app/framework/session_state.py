@@ -58,26 +58,3 @@ def persist_final_state(session: dict[str, Any], final_state: dict[str, Any]) ->
     if final_state.get("ui_state"):
         session["ui_state"] = final_state["ui_state"]
 
-
-def ui_step(final_state: dict[str, Any]) -> str:
-    return str(
-        final_state.get("ui_state")
-        or final_state.get("conversation_step")
-        or DEFAULT_AGENT_STATE
-    )
-
-
-def session_context_for_client(session: dict[str, Any]) -> dict[str, Any]:
-    return dict(session)
-
-
-def tool_summary(final_state: dict[str, Any]) -> list[dict[str, Any]]:
-    tool_results = final_state.get("tool_results", [])
-    if not isinstance(tool_results, list):
-        return []
-    return [
-        {"tool": result.get("tool"), "success": result.get("success"), "error": result.get("error")}
-        for result in tool_results
-        if isinstance(result, dict)
-    ]
-

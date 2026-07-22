@@ -10,10 +10,9 @@ on top of reusable framework boundaries.
 ```mermaid
 flowchart LR
     PARENT["Parent Orchestrator"] --> MCPTOOL["FastMCP Tool"]
-    MCPTOOL --> ORCH["AgentOrchestrator"]
-    ORCH --> MEM["MemoryStore"]
-    ORCH --> RAG["KnowledgeRetriever"]
-    ORCH --> WF["DSPyAgenticWorkflow"]
+    MCPTOOL --> ENTRY["Drug Coverage Entrypoint"]
+    ENTRY --> GRAPH["DrugCoverageGraphWorkflow"]
+    GRAPH --> WF["DSPyAgenticWorkflow"]
     WF --> DSPY["DSPy Signatures and Modules"]
     WF --> POLICY["FormularyDomainPolicy"]
     WF --> MCP["Framework MCP Boundary"]
@@ -31,8 +30,9 @@ flowchart LR
 - `app/domains/formulary/policy.py`: formulary-specific result compaction,
   context updates, option history, citations, fallback answers, and placeholder
   resolution sources.
-- `app/agent/agentic_workflow.py`: DSPy-first runtime loop and compatibility
-  facade for the formulary agent.
+- `app/drug_agent/graph/builder.py`: deterministic LangGraph routing, session
+  gating, and policy enforcement around DSPy.
+- `app/agent/agentic_workflow.py`: DSPy-first plan/execute/respond loop.
 
 ## Plain UI Rule
 
@@ -40,16 +40,20 @@ The chat UI is intentionally not a behavior layer. The runtime flow is:
 
 ```text
 Plain chat UI or parent orchestrator
--> FastAPI shell
--> AgentOrchestrator
+Parent orchestrator
+-> FastMCP drug_formulary_lookup
+-> Drug coverage entrypoint
+-> LangGraph workflow
 -> DSPy workflow
 -> MCP registry/client
 -> Java MCP tools
 ```
 
 The plain UI chat endpoint has been removed from the production app. Parent
-orchestrators call the FastMCP `run_drug_coverage_subagent` tool and can pass
-the Java MCP base URL as `mcp_server_url` when they need a scoped backend.
+orchestrators call the FastMCP `drug_formulary_lookup` tool at
+`http://127.0.0.1:8000/prime-drug/mcp` and can pass the Java MCP base URL as
+`mcp_server_url` when they need a scoped backend. The subagent owns
+`session_context` internally by `session_id`.
 
 ## MCP Tool Contract Updates
 

@@ -8,7 +8,7 @@ Superseded
 
 The plain UI chat route has been removed from the production app. The parent
 orchestrator owns the user experience and calls the FastMCP
-`run_drug_coverage_subagent` tool.
+`drug_formulary_lookup` tool.
 
 ## Rationale
 

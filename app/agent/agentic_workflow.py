@@ -433,8 +433,8 @@ class DSPyAgenticWorkflow:
 
         Called through `_build_context_json_timed`. By default Python builds the
         context deterministically; when enabled, `ContextBuilderProgram.forward`
-        compresses memory/retrieval/session inputs before Python appends current
-        tool results and contract metadata.
+        compresses prior context inputs before Python appends current tool
+        results and contract metadata.
         """
         if not self.use_context_builder:
             return self.domain_policy.plain_context_json(
@@ -549,7 +549,6 @@ class DSPyAgenticWorkflow:
         return names
 
 
-_AGENTIC_WORKFLOW: Any | None = None
 _DSPY_AGENTIC_WORKFLOW: DSPyAgenticWorkflow | None = None
 
 
@@ -560,20 +559,6 @@ def get_dspy_agentic_workflow() -> DSPyAgenticWorkflow:
     if _DSPY_AGENTIC_WORKFLOW is None:
         _DSPY_AGENTIC_WORKFLOW = DSPyAgenticWorkflow()
     return _DSPY_AGENTIC_WORKFLOW
-
-
-def get_agentic_workflow() -> Any:
-    """Return the production LangGraph-controlled drug coverage workflow."""
-
-    global _AGENTIC_WORKFLOW
-    if _AGENTIC_WORKFLOW is None:
-        from app.drug_agent.graph.builder import DrugCoverageGraphWorkflow
-
-        _AGENTIC_WORKFLOW = DrugCoverageGraphWorkflow(
-            inner_workflow=get_dspy_agentic_workflow(),
-        )
-    return _AGENTIC_WORKFLOW
-
 
 def _elapsed_ms(started: float) -> int:
     return round((time.perf_counter() - started) * 1000)

@@ -413,6 +413,8 @@ class ToolRegistry:
         """
         if name == "validate_coverage_readiness":
             return _fallback_validate_coverage_readiness(args)
+        if name == "resolve_location":
+            return _fallback_resolve_location(args)
         raise RuntimeError(
             f"MCP server is unavailable; fallback execution is not implemented for '{name}'."
         )
@@ -431,6 +433,7 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "zipCode": {"type": "string", "pattern": "^\\d{5}$"},
                     "radius": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "pharmacyName": {"type": "string"},
                 },
                 "required": ["zipCode", "radius"],
             },
@@ -482,6 +485,19 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
                         "then": {"required": ["pharmacyNpi"]},
                     }
                 ],
+            },
+        },
+        {
+            "name": "resolve_location",
+            "description": "Convert city/state text into a ZIP confirmation question before pharmacy search.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "locationDescription": {"type": "string", "minLength": 2},
+                    "suggestedZipCode": {"type": "string", "pattern": "^\\d{5}$"},
+                },
+                "required": ["locationDescription"],
             },
         },
         {
@@ -543,6 +559,32 @@ def _fallback_validate_coverage_readiness(args: dict[str, Any]) -> dict[str, Any
             "contextUpdates": {},
             "responseOptions": [],
             "nextActions": [],
+        },
+    }
+
+
+def _fallback_resolve_location(args: dict[str, Any]) -> dict[str, Any]:
+    location = str(args.get("locationDescription") or "").strip()
+    suggested_zip = str(args.get("suggestedZipCode") or "").strip()
+    question = (
+        f"For {location} I believe the ZIP code is {suggested_zip}. Is that correct?"
+        if suggested_zip
+        else f"What is the 5-digit ZIP code for {location}?"
+    )
+    return {
+        "locationDescription": location,
+        "suggestedZipCode": suggested_zip or None,
+        "confirmationQuestion": question,
+        "zipConfirmed": False,
+        "agent": {
+            "contractVersion": AGENT_CONTRACT_VERSION,
+            "tool": "resolve_location",
+            "status": "confirmation_required" if suggested_zip else "zip_required",
+            "summary": question,
+            "selectionRequired": False,
+            "contextUpdates": {},
+            "responseOptions": [],
+            "nextActions": [{"type": "ask_user", "question": question}],
         },
     }
 
@@ -712,6 +754,10 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                     "maximum": 100,
                     "description": "Search radius in miles.",
                 },
+                "pharmacyName": {
+                    "type": "string",
+                    "description": "Optional pharmacy chain/name filter, for example CVS, Walgreens, Publix, Walmart, Costco, or Kroger.",
+                },
             },
         },
         "outputSchema": {
@@ -721,6 +767,8 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "zipCode": {"type": "string"},
                 "radius": {"type": "integer"},
                 "totalFound": {"type": "integer"},
+                "nextStep": {"type": "string"},
+                "humanSummary": {"type": "string"},
                 "responseOptions": {"type": "array", "items": {"type": "object"}},
                 "agent": {"type": "object"},
                 "pharmacies": {
@@ -748,6 +796,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "For O65, do not call this tool.",
             "If session_context.pharmacyChangeRequested=true, do not reuse previousPharmacyNpi; ask for a new ZIP/pharmacy or call find_pharmacy with the new ZIP.",
             "If session_context.pendingPharmacyNames contains multiple pharmacy chains and a ZIP is known, call once per named pharmacy chain.",
+            "For PA, tier, step therapy, quantity limit, or coverage-only U65 questions with no user-selected pharmacy need, skip this tool and let Python inject the configured U65 fallback NPI for coverage lookup.",
         ],
         "x-display": {"option_source": "result.pharmacies", "option_label": "name + address", "option_value": "pharmacyNpi"},
     },
@@ -773,6 +822,9 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "query": {"type": "string"},
                 "serviceType": _SERVICE_TYPE_SCHEMA,
                 "totalFound": {"type": "integer"},
+                "nextStep": {"type": "string"},
+                "humanSummary": {"type": "string"},
+                "bestMatch": {"type": "boolean"},
                 "responseOptions": {"type": "array", "items": {"type": "object"}},
                 "agent": {"type": "object"},
                 "drugs": {
@@ -799,6 +851,9 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "For multi-drug requests, call once per drug name.",
             "If serviceType is unknown and session_context.planName or pendingPlanName is present, call get_plans with planName and year first so MCP resolves U65/O65.",
             "If serviceType is unknown and no plan name is available, ask for the plan name or U65/O65 before searching.",
+            "Pass only the bare drug base name. Strip strength, dose, route, and directions; use returned options to resolve exact dosage/form.",
+            "When session_context.pendingDrugDoseHints contains a strength/form for the drug, treat that as the user's exact selection constraint against returned drugDescription/doseForm options.",
+            "When Java returns bestMatch=true or exactly one result, use agent.contextUpdates.drugId directly.",
             "If session_context.pendingDrugNames is present and drugId is absent, call search_drugs once for each pending drug before any coverage call.",
         ],
         "x-display": {"option_source": "result.drugs", "option_label": "drugName + drugDescription", "option_value": "drugId|drugName"},
@@ -832,7 +887,10 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "found": {"type": "boolean"},
                 "year": {"type": "string"},
                 "serviceType": _SERVICE_TYPE_SCHEMA,
+                "planNameFilter": {"type": "string"},
                 "totalPlans": {"type": "integer"},
+                "nextStep": {"type": "string"},
+                "humanSummary": {"type": "string"},
                 "responseOptions": {"type": "array", "items": {"type": "object"}},
                 "agent": {"type": "object"},
                 "plans": {
@@ -861,6 +919,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "If session_context.planName or pendingPlanName is present and planCode/serviceType are not resolved, call get_plans once with planName and year before search_drugs.",
             "Do not call get_plans separately for U65 and O65 to classify a plan name; Java MCP determines the matching serviceType.",
             "When get_plans returns agent.contextUpdates.planUserConfirmed=true, use the returned planCode and serviceType for downstream search_drugs and check_drug_coverage.",
+            "Do not ask whether the plan is U65 or O65 when planName is available.",
         ],
         "x-display": {"option_source": "result.plans", "option_label": "planDescription", "option_value": "planCode|planDescription"},
     },
@@ -896,11 +955,20 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "type": "object",
             "properties": {
                 "found": {"type": "boolean"},
+                "covered": {"type": "boolean"},
                 "drugName": {"type": "string"},
                 "drugDescription": {"type": "string"},
+                "drugId": {"type": "string"},
+                "planCode": {"type": "string"},
+                "planYear": {"type": "string"},
+                "serviceType": _SERVICE_TYPE_SCHEMA,
+                "pharmacyNpi": {"type": "string"},
+                "planDescription": {"type": "string"},
                 "coverageDisplay": {"type": "string"},
+                "formularyCode": {"type": "string"},
                 "tierCode": {"type": "string"},
                 "tierDescription": {"type": "string"},
+                "NDC": {"type": "string"},
                 "utilizationManagement": {"type": "object"},
                 "planPricing": {"type": "object"},
                 "pricingNote": {"type": "string"},
@@ -933,6 +1001,8 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "Never call this with a plan name; use get_plans first to resolve planCode.",
             "When session_context.pharmacyChangeRequested=true, never call this with previousPharmacyNpi or with a blank pharmacyNpi for U65.",
             "When session_context.pendingDrugNames is present, never call this with previousDrugId or any drugId that was not returned by search_drugs or selected from optionHistory.",
+            "For U65 PA, tier, step therapy, quantity limit, and coverage-only questions, Python may inject U65_FALLBACK_PHARMACY_NPI so coverage can be checked without find_pharmacy.",
+            "For U65 pricing or pharmacy comparison, pharmacyNpi must come from find_pharmacy option history or a previously confirmed user-selected pharmacy.",
         ],
         "x-display": {
             "coverage_fields": [
@@ -945,5 +1015,53 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "brandEquivalent",
             ]
         },
+    },
+    "resolve_location": {
+        "description": (
+            "Convert a city/state location description into a user-confirmed 5-digit ZIP code. "
+            "Use before find_pharmacy when the user gives a location but no ZIP."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["locationDescription"],
+            "properties": {
+                "locationDescription": {
+                    "type": "string",
+                    "minLength": 2,
+                    "description": "City/state text from the user, for example Pelham AL or near Birmingham Alabama.",
+                },
+                "suggestedZipCode": {
+                    "type": "string",
+                    "pattern": "^\\d{5}$",
+                    "description": "Optional suggested ZIP to ask the user to confirm.",
+                },
+            },
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "locationDescription": {"type": "string"},
+                "suggestedZipCode": {"type": "string"},
+                "confirmationQuestion": {"type": "string"},
+                "zipConfirmed": {"type": "boolean"},
+                "agent": {"type": "object"},
+            },
+        },
+        "examples": [
+            {
+                "user": "near Pelham Alabama",
+                "call": {
+                    "tool": "resolve_location",
+                    "args": {"locationDescription": "Pelham Alabama", "suggestedZipCode": "35124"},
+                },
+            }
+        ],
+        "x-agent-hints": [
+            "Call only when the user gave city/state/location text but no explicit 5-digit ZIP.",
+            "Do not call in the same planning round as find_pharmacy; ask the confirmationQuestion first.",
+            "If the user confirms the suggested ZIP later, call find_pharmacy with that ZIP.",
+            "Skip for PA, tier, step therapy, quantity limit, and coverage-only U65 requests that do not require user pharmacy pricing.",
+        ],
     },
 }

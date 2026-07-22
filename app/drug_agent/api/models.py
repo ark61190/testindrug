@@ -13,7 +13,6 @@ class DrugAgentRequest(BaseModel):
     user_message: str = Field(..., min_length=1)
     plan_name: str | None = None
     benefit_year: int | None = None
-    session_context: dict[str, Any] = Field(default_factory=dict)
     mcp_server_url: str | None = None
 
 

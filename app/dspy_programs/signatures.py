@@ -58,6 +58,9 @@ class ToolSelectionSignature(dspy.Signature):
             "JSON object: {calls:[{tool,args,rationale,confidence}], clarification:{needed,question}, "
             "done:boolean}. Use only tools from capabilities_json and only arguments supported by inputSchema. "
             "For multiple independent drugs or selected prior options, emit one call per item. "
+            "When the user includes strengths or forms such as 10 mg, 500 mg tablet, XR, capsule, "
+            "or pen injector, preserve those as selection constraints from session_context.pendingDrugDoseHints, "
+            "but call search_drugs with the bare drug name unless the tool schema explicitly supports dose. "
             "Resolve user selections from session_context.lastResponseOptions and "
             "session_context.optionHistory grouped by source tool when present. "
             "Honor session_context.pendingDrugNames, session_context.pendingPharmacyNames, "
@@ -65,6 +68,9 @@ class ToolSelectionSignature(dspy.Signature):
             "and session_context.pharmacyChangeRequested: do not reuse previousDrugId or "
             "previousPharmacyNpi for a new request, search each pending drug, and collect/search "
             "a new pharmacy before U65 coverage when pharmacy context is missing or changing. "
+            "Exception: for U65 coverage-only, tier, prior authorization, step therapy, or quantity-limit "
+            "questions where pricing/comparison was not requested, Python may inject the configured fallback "
+            "pharmacyNpi and skip find_pharmacy. "
             "If planName is present but planCode or serviceType is missing, call get_plans once "
             "with planName and year before search_drugs; do not probe U65 and O65 separately. "
             "If a prior tool result returned selection_required but the user message clearly identifies one option, "
@@ -95,6 +101,10 @@ class ResponseGenerationSignature(dspy.Signature):
         desc=(
             "JSON object with suggested_next_steps, response_options, ui_state, confidence, citations, "
             "and session_context_updates. Prefer tool result agent.summary, coverageSummary, "
-            "agent.responseOptions, and agent.contextUpdates when available."
+            "agent.responseOptions, and agent.contextUpdates when available. Answer only the user's "
+            "requested slice when intent is prior_authorization, tier, step_therapy, quantity_limit, "
+            "or pricing; do not include unrelated coverage fields unless inviting the user to ask for them. "
+            "When multiple Java drug options remain after applying dose/form hints, ask the user to choose "
+            "the exact strength/form instead of choosing one yourself."
         )
     )

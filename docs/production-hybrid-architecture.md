@@ -2,7 +2,7 @@
 
 ## Boundary
 
-The main orchestrator remains the owner of routing into this subagent. In production it should call the FastMCP tool `run_drug_coverage_subagent`:
+The main orchestrator remains the owner of routing into this subagent. In production it should connect to `http://127.0.0.1:8000/prime-drug/mcp` by default and call the FastMCP tool `drug_formulary_lookup`:
 
 ```json
 {
@@ -17,6 +17,8 @@ The main orchestrator remains the owner of routing into this subagent. In produc
 
 The Python function `handle_drug_coverage_request` remains the in-process implementation behind that tool. The subagent owns `session_context` internally and stores it by `session_id`; the parent orchestrator only needs to send the current message, plan name, benefit year, and Java MCP URL. The subagent accepts a plan name, not a pre-classified U65/O65 service type. `get_plans` is called once with `planName` and `year`; the Java MCP server at `mcp_server_url` determines whether the plan is U65 or O65 and returns `serviceType`, `planCode`, and plan confirmation context.
 
+`run_drug_coverage_subagent` remains available as a compatibility alias with the same arguments. Neither tool accepts or returns `session_context`; that state stays inside the subagent store and is keyed by `session_id`.
+
 ## Runtime Split
 
 The target production split is about 65-75% deterministic Python and LangGraph, 25-35% DSPy/LLM.
@@ -26,7 +28,7 @@ Deterministic Python and LangGraph own:
 - Session load, normalization, checkpointing, and final state shaping.
 - Plan-name-first resolution through `get_plans`.
 - Dependency invalidation when the user changes plan, drug, ZIP, or pharmacy.
-- U65/O65 policy gates, including deterministic O65 pricing refusal.
+- U65/O65 policy gates, including deterministic O65 pricing refusal and U65 fallback-NPI coverage checks for non-pricing detail questions.
 - Required field validation before MCP calls.
 - MCP result validation so coverage results match the active plan/year/service type.
 - Error shaping and typed response status.
@@ -70,9 +72,9 @@ flowchart TD
 
 ## Common Flow Examples
 
-1. U65, single drug, no ZIP: plan name resolves once through Java MCP, drug search runs, and U65 coverage waits for ZIP/pharmacy before `check_drug_coverage`.
+1. U65, single drug, no ZIP, coverage-only: plan name resolves once through Java MCP, drug search runs, and coverage can run with `U65_FALLBACK_PHARMACY_NPI`.
 2. U65, single drug with ZIP: plan resolves, drug search runs, `find_pharmacy` runs, then the user selects a pharmacy before coverage.
-3. U65, multiple drugs, no ZIP: each drug is searched independently; coverage waits for pharmacy.
+3. U65, multiple drugs, no ZIP: each drug is searched independently; non-pricing coverage details use fallback NPI, while price waits for pharmacy.
 4. U65, multiple drugs with ZIP: each drug is searched, pharmacy options are fetched, and coverage calls require selected drug and pharmacy IDs.
 5. U65, multiple pharmacies: pharmacy names plus ZIP drive `find_pharmacy`; the agent presents authoritative options rather than inventing NPIs.
 6. U65, no dosage: `search_drugs` may return multiple strengths, dosage forms, package sizes, or routes; the user selects the exact drug option before downstream coverage.
@@ -93,7 +95,7 @@ Tool definitions are used by DSPy/LLM as the allowed action surface. They provid
 - JSON input schemas so the model knows required and optional arguments.
 - Output schemas and `agent.contextUpdates` hints so deterministic Python can merge state safely.
 - Examples for common utterances.
-- Guardrail hints such as "call `get_plans` once with `planName` and `year`" and "do not call U65 coverage without confirmed `pharmacyNpi`."
+- Guardrail hints such as "call `get_plans` once with `planName` and `year`", "skip `find_pharmacy` for U65 PA/tier/ST/quantity-only questions", and "require real pharmacy selection for U65 pricing."
 
 The hints help the LLM plan correctly, but Python policy still repairs or blocks unsafe plans before MCP execution.
 
@@ -110,7 +112,7 @@ Focused LangGraph tests are in `tests/test_drug_agent_langgraph.py`.
 
 FastMCP contract and scoped MCP URL tests are in `tests/test_fastmcp_subagent_contract.py`.
 
-The DSPy optimization seed set is `tests/dspy_eval/drug_agent_eval_cases.jsonl`. It covers single/multiple drugs, missing ZIP, missing dosage, multiple pharmacies, plan-name resolution, O65 pricing, and mid-session corrections. It is intended for offline DSPy evaluation or optimization only; production execution should not optimize prompts at runtime.
+The DSPy optimization seed set is `tests/dspy_eval/drug_agent_eval_cases.jsonl`. It now includes 75 curated U65/O65 examples covering single and multiple drugs, requests with and without dose/form hints, mixed dose/no-dose multi-drug requests, missing ZIP, multiple pharmacies, multi-drug plus multi-pharmacy comparisons, plan-name resolution, O65 pricing blocks, and mid-session corrections. It is intended for offline DSPy evaluation or optimization only; production execution should not optimize prompts at runtime.
 
 ## Production Notes
 

@@ -4,11 +4,11 @@ Date: 2026-06-17
 
 ## Executive Summary
 
-The current application is a FastAPI formulary chat sub-agent that uses AWS Bedrock through DSPy and dynamically discovers MCP tools from the Java `prime-drug-rest-api` server. The previous heavyweight Python workflow has been removed from the API path. The app now routes chat turns through `AgentOrchestrator`, which delegates reasoning, tool planning, and response synthesis to a DSPy-owned agentic loop.
+The current application is a FastMCP formulary sub-agent that uses AWS Bedrock through DSPy and dynamically discovers MCP tools from the Java `prime-drug-rest-api` server. Parent orchestrators call `drug_formulary_lookup`; the subagent keeps `session_context` internally by `session_id`, uses LangGraph for deterministic flow gates, and delegates natural-language reasoning, tool planning, and response synthesis to DSPy.
 
-The safest migration path is incremental: keep the working formulary flow intact, then add platform boundaries around it. The first production-grade boundary should be a central agent orchestrator that owns session state, tracing, memory access, DSPy reasoning, MCP execution, and response shaping. UI and API layers should call that orchestrator only. Tool calls should go through a capability registry, and direct tool invocation endpoints should be gated or removed from public surfaces.
+The safest migration path is incremental: keep the working formulary flow intact, keep the parent-orchestrator contract narrow, and continue moving reusable behavior into framework boundaries. Tool calls should go through the capability registry, and direct tool invocation endpoints should be gated or removed from public surfaces.
 
-This app is intended to operate as a sub-agent under a larger orchestrator chatbot. The recommended sub-agent contract is the FastMCP `run_drug_coverage_subagent` tool, which accepts a user message plus a session/context envelope and returns a structured agent turn with answer, tool trace, memory updates, and next-action hints.
+This app is intended to operate as a sub-agent under a larger orchestrator chatbot. The recommended sub-agent contract is the FastMCP `drug_formulary_lookup` tool at `http://127.0.0.1:8000/prime-drug/mcp`. It accepts `session_id`, `user_message`, `plan_name`, `benefit_year`, and optional `mcp_server_url`; `session_context` stays inside the subagent and is keyed by `session_id`.
 
 ## Current Architecture
 
@@ -24,14 +24,14 @@ This app is intended to operate as a sub-agent under a larger orchestrator chatb
 
 ```mermaid
 flowchart TD
-    Orchestrator["Parent orchestrator"] --> MCPTool["FastMCP run_drug_coverage_subagent"]
-    MCPTool --> Agent["AgentOrchestrator"]
-    Agent --> Memory["Memory store"]
-    Agent --> RAG["Knowledge retriever"]
-    Agent --> Trace["Trace context"]
-    Agent --> DSPyIntent["DSPy IntentParser"]
-    Agent --> DSPyContext["DSPy ContextBuilder"]
-    Agent --> DSPyPlanner["DSPy ToolPlanner"]
+    Orchestrator["Parent orchestrator"] --> MCPTool["FastMCP drug_formulary_lookup"]
+    MCPTool --> Entrypoint["Drug coverage entrypoint"]
+    Entrypoint --> Graph["DrugCoverageGraphWorkflow"]
+    Graph --> Session["Internal session_context by session_id"]
+    Graph --> Policy["Formulary policy gates"]
+    Graph --> DSPyIntent["DSPy IntentParser"]
+    Graph --> DSPyContext["DSPy ContextBuilder"]
+    Graph --> DSPyPlanner["DSPy ToolPlanner"]
     DSPyPlanner --> DSPyExecPlan["DSPy ToolExecutionPlanner"]
     DSPyExecPlan --> Exec{"MCP calls?"}
     Exec -->|yes| Registry["ToolRegistry"]
@@ -49,19 +49,19 @@ flowchart TD
 - Parent orchestrator tool: `app/drug_agent/fastmcp_server.py` and `mcp_service.py`.
 - API/session: `app/main.py`, `service.py` compatibility shim, operational health/tool
   metadata routes, and reusable state helpers in `app/framework/session_state.py`.
-- Orchestration: `app/agent/orchestrator.py` and `app/agent/agentic_workflow.py`.
+- Orchestration: `app/drug_agent/graph/builder.py` and `app/agent/agentic_workflow.py`.
 - Framework: `app/framework/*` for reusable contracts, JSON helpers, MCP boundary,
   and session-state translation.
 - Formulary domain: `app/domains/formulary/policy.py` for drug/plan/pharmacy
   context updates, option history, and result compaction.
 - DSPy: `app/dspy_programs/signatures.py` and `app/dspy_programs/modules.py`.
-- Bedrock: `app/llm/bedrock.py` and the provider factory under `app/llm/`.
+- Bedrock: `app/llm/bedrock.py`.
 - MCP tools: `app/mcp_client.py` and `app/tools/registry.py`.
 - Tests: `tests/test_api.py`, `tests/test_full_conversation_simulation.py`, and `tests/test_formulary_chat_scenarios.py`.
 
 ## Existing Flow Details
 
-1. The parent orchestrator calls the FastMCP `run_drug_coverage_subagent` tool.
+1. The parent orchestrator calls the FastMCP `drug_formulary_lookup` tool.
 2. The tool accepts `{session_id, user_message, plan_name, benefit_year, mcp_server_url}`.
 3. The subagent loads its internal `session_context` by `session_id`, builds a compact state envelope, and invokes the LangGraph workflow.
 4. The graph resolves plan name through Java MCP, applies deterministic policy gates, and delegates bounded reasoning to DSPy.
@@ -120,10 +120,11 @@ flowchart TD
 - Tool execution is centralized in `ToolRegistry`.
 - Inline calls inside normalization bypass any centralized planning, tracing, authorization, or policy enforcement.
 
-### 8. Missing Orchestration Layer
+### 8. Parent-Orchestrator Boundary
 
-- `AgentOrchestrator` now provides the sub-agent turn boundary.
-- The FastMCP `run_drug_coverage_subagent` tool is the parent-orchestrator contract.
+- The FastMCP `drug_formulary_lookup` tool is the parent-orchestrator contract.
+- The subagent should continue keeping session state private and keyed by
+  `session_id`.
 
 ### 9. Missing Memory/Context Management
 
@@ -204,7 +205,7 @@ flowchart TD
 - Own HTTP/websocket transport, auth, request validation, and response serialization.
 - Never call MCP tools directly.
 - Never know internal workflow node names.
-- Call `AgentOrchestrator.handle_turn()`.
+- Call the FastMCP `drug_formulary_lookup` tool.
 
 ### Layer 2 - Agent Orchestrator
 
@@ -275,11 +276,11 @@ prime-drug-agent/
       routers/
       dependencies.py
       schemas.py
-    agent/
-      orchestrator.py
-      subagent_contract.py
-      policies.py
-      state.py
+    drug_agent/
+      api/
+      fastmcp_server.py
+      graph/
+      policies/
     dspy_programs/
       signatures.py
       modules.py
@@ -288,24 +289,20 @@ prime-drug-agent/
     llm/
       base.py
       bedrock.py
-      factory.py
       metrics.py
     tools/
       registry.py
       executor.py
       policy.py
       mcp_transport.py
-    knowledge/
+    storage/
+      sessions.py
+    retrieval/
       loaders.py
       retrievers.py
       rerankers.py
       citations.py
-    memory/
-      store.py
-      policies.py
-      serializers.py
-    observability/
-      tracing.py
+    telemetry/
       metrics.py
       logging.py
     domain/
@@ -323,8 +320,8 @@ prime-drug-agent/
 ### Phase 1 - Stabilize Boundaries
 
 1. `app/main.py` provides the FastAPI app factory and lifespan startup.
-2. `AgentOrchestrator` is the sub-agent turn boundary.
-3. Routers call the orchestrator and no longer import graph workflow internals.
+2. FastMCP `drug_formulary_lookup` is the sub-agent turn boundary.
+3. The entrypoint calls the LangGraph workflow and keeps graph internals private.
 4. `DSPyAgenticWorkflow` owns intent, context, tool planning, execution planning, and response generation.
 5. Continue hardening typed turn input/output models for sub-agent integration.
 
@@ -337,10 +334,10 @@ prime-drug-agent/
 
 ### Phase 3 - LLM And Observability
 
-1. Add Bedrock provider/factory with model registry and failover configuration.
+1. Keep Bedrock invocation and failover centralized in `app/llm/bedrock.py`.
 2. Track token usage, latency, cost, and errors for every Bedrock invocation.
 3. Add request trace context propagated through API, DSPy, Bedrock, and MCP.
-4. Add LangSmith tracing hooks when environment variables are configured.
+4. Add trace exporters only when a concrete production tracing backend is selected.
 
 ### Phase 4 - DSPy Reasoning Upgrade
 
@@ -443,10 +440,9 @@ Tool metadata should include:
 The first code refactor should not rewrite the entire formulary flow. It should add a production platform spine around the current behavior:
 
 - Add `app/main.py` app factory.
-- Add `app/agent/orchestrator.py` as the central entry point.
-- Add `app/llm` provider/factory abstractions while keeping the existing Bedrock implementation usable.
-- Add `app/memory/store.py` with a clear interface and in-memory implementation.
-- Add `app/observability/tracing.py` for request/tool/LLM trace events.
-- Extend `ToolRegistry` with health and capability metadata methods.
+- Keep `app/drug_agent/fastmcp_server.py` as the parent-orchestrator entry point.
+- Keep `app/drug_agent/graph/builder.py` as the deterministic policy and state boundary.
+- Keep `app/llm/bedrock.py` as the single Bedrock and DSPy LM adapter.
+- Extend `ToolRegistry` with health and capability metadata methods as new backend tools are added.
 
 This gives the parent orchestrator chatbot a stable sub-agent boundary while preserving the known working drug coverage flow.

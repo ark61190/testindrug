@@ -29,14 +29,32 @@ _COVERAGE_TERMS = (
     "coverage",
     "formulary",
     "tier",
+    "tier level",
     "prior auth",
     "prior authorization",
+    "preauth",
+    "authorization required",
+    "need authorization",
+    "needs authorization",
     "step therapy",
     "quantity limit",
+    "quantity limits",
     "restriction",
     "restrictions",
 )
-_PRICING_TERMS = ("cost", "costs", "price", "pricing", "copay", "co-pay", "how much")
+_DETAIL_INTENTS = {"coverage", "prior_authorization", "step_therapy", "quantity_limit", "tier"}
+_PRICING_INTENTS = {"pricing", "coverage_and_pricing"}
+_PRICING_TERMS = (
+    "cost",
+    "costs",
+    "price",
+    "pricing",
+    "copay",
+    "co pay",
+    "co-pay",
+    "how much",
+    "out of pocket",
+)
 _PHARMACY_TERMS = ("pharmacy", "pharmacies", "cvs", "walgreens", "walmart", "publix", "costco", "kroger")
 
 
@@ -207,6 +225,8 @@ class DrugCoverageGraphWorkflow:
 
         intent = _classify_intent(message)
         request_type = _classify_request_type(message, context)
+        context["requestIntent"] = intent
+        context["requestType"] = request_type
         drug_names = _drug_names_from_context(context)
         service_type = _resolved_service_type(context)
 
@@ -441,6 +461,21 @@ class DrugCoverageGraphWorkflow:
         has_pharmacy = bool(context.get("pharmacyNpi"))
         has_pending_lookup = bool(context.get("pendingPharmacyZipCode") or context.get("pendingPharmacyNames"))
         has_drug_to_resolve = bool((state.get("drug_names") or _drug_names_from_context(context)) and not context.get("drugId"))
+        requires_user_pharmacy = _requires_u65_user_pharmacy(state, context)
+        default_pharmacy_npi = _u65_default_coverage_pharmacy_npi()
+        if not has_pharmacy and not requires_user_pharmacy and default_pharmacy_npi:
+            context["pharmacyNpi"] = default_pharmacy_npi
+            context["coverageDefaultPharmacyNpi"] = True
+            context.pop("pharmacyUserConfirmed", None)
+            return {
+                "session_context": context,
+                "pharmacy_npi": default_pharmacy_npi,
+                "graph_steps": record_graph_step(
+                    state,
+                    "resolve_pharmacy",
+                    attributes={"status": "default_for_coverage"},
+                ),
+            }
         if has_pharmacy or has_pending_lookup or has_drug_to_resolve:
             return {
                 "zipcode": context.get("pendingPharmacyZipCode") or context.get("zipCode"),
@@ -552,8 +587,12 @@ class DrugCoverageGraphWorkflow:
             final_state["steps_executed"] = list(state.get("graph_steps") or []) + list(
                 final_state.get("steps_executed") or []
             )
-            final_state.setdefault("request_type", state.get("request_type"))
-            final_state.setdefault("service_type", state.get("service_type") or _resolved_service_type(state.get("session_context") or {}))
+            final_state["intent"] = state.get("intent") or final_state.get("intent")
+            final_state["request_type"] = state.get("request_type") or final_state.get("request_type")
+            final_state["service_type"] = state.get("service_type") or _resolved_service_type(state.get("session_context") or {})
+            final_state["coverage_results"] = list(
+                state.get("coverage_results") or final_state.get("coverage_results") or []
+            )
             final_state.setdefault("error_code", state.get("error_code"))
             final_state.setdefault("requires_user_input", bool(state.get("requires_user_input")))
             final_state.setdefault("clarification_field", state.get("clarification_field"))
@@ -654,13 +693,13 @@ def _classify_intent(message: str) -> str:
         return "coverage_and_pricing"
     if has_price:
         return "pricing"
-    if "prior auth" in normalized or "prior authorization" in normalized:
+    if any(term in normalized for term in ("prior auth", "prior authorization", "preauth", "authorization required", "need authorization", "needs authorization")):
         return "prior_authorization"
-    if "step therapy" in normalized:
+    if any(term in normalized for term in ("step therapy", "step edit")):
         return "step_therapy"
-    if "quantity limit" in normalized:
+    if any(term in normalized for term in ("quantity limit", "quantity limits", "qty limit", "ql")):
         return "quantity_limit"
-    if "tier" in normalized:
+    if any(term in normalized for term in ("tier", "drug level")):
         return "tier"
     if has_coverage:
         return "coverage"
@@ -769,6 +808,23 @@ def _normalize(value: str) -> str:
 
 def _looks_like_drug_question(normalized: str) -> bool:
     return bool(re.search(r"\b(?:is|are|check|lookup|look up|find|search)\b", normalized))
+
+
+def _requires_u65_user_pharmacy(state: DrugAgentState, context: dict[str, Any]) -> bool:
+    intent = str(state.get("intent") or context.get("requestIntent") or "")
+    if intent in _PRICING_INTENTS:
+        return True
+    if context.get("pharmacyChangeRequested"):
+        return True
+    if intent == "coverage" and (
+        context.get("pendingPharmacyZipCode") or context.get("pendingPharmacyNames")
+    ):
+        return True
+    return intent not in _DETAIL_INTENTS
+
+
+def _u65_default_coverage_pharmacy_npi() -> str:
+    return str(get_settings().u65_fallback_pharmacy_npi or "").strip()
 
 
 def _int_or_default(value: Any) -> int:

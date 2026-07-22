@@ -40,5 +40,7 @@ def test_java_get_plans_resolves_plan_name_without_service_type():
 
     assert '"required", List.of("year")' in source
     assert '"planName"' in source
-    assert "lookupPlanMaps(year, SERVICE_TYPE_U65)" in source
-    assert "lookupPlanMaps(year, SERVICE_TYPE_O65)" in source
+    assert 'new String[]{"U65"}' in source
+    assert 'new String[]{"O65"}' in source
+    assert 'contextUpdates.put("serviceType", serviceType)' in source
+    assert 'contextUpdates.put("planUserConfirmed", true)' in source

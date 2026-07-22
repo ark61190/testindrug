@@ -37,6 +37,11 @@ _TOOL_RESULT_KEEP_KEYS = {
     "coverageDisplay",
     "tierCode",
     "tierDescription",
+    "formularyCode",
+    "NDC",
+    "utilizationManagement",
+    "planPricing",
+    "isBrandedDrug",
     "coverageSummary",
     "genericEquivalent",
     "brandEquivalent",
@@ -103,7 +108,11 @@ _COVERAGE_INTENT_TERMS = (
     "formulary",
     "tier",
     "cost",
+    "costs",
     "price",
+    "pricing",
+    "copay",
+    "co pay",
     "check",
     "lookup",
     "look up",
@@ -111,8 +120,51 @@ _COVERAGE_INTENT_TERMS = (
     "search",
     "find",
     "prior authorization",
+    "prior auth",
+    "preauth",
+    "authorization required",
     "quantity limit",
+    "quantity limits",
     "step therapy",
+)
+_PRICING_INTENT_TERMS = (
+    "cost",
+    "costs",
+    "price",
+    "pricing",
+    "copay",
+    "co pay",
+    "co-pay",
+    "how much",
+    "out of pocket",
+)
+_COVERAGE_DETAIL_INTENTS = {"coverage", "prior_authorization", "step_therapy", "quantity_limit", "tier"}
+_PRICING_INTENTS = {"pricing", "coverage_and_pricing"}
+_STRENGTH_RE = r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|units?|iu|%)\b"
+_DRUG_FORM_HINTS = (
+    "xr",
+    "er",
+    "extended release",
+    "delayed release",
+    "tablet",
+    "capsule",
+    "oral",
+    "solution",
+    "pen injector",
+    "injection",
+    "injectable",
+)
+_REQUESTED_DRUG_PATTERNS = (
+    r"\b(?:check|lookup|look up|look for|search|find|price|cost)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:at|with|using|near)\s+(?:a\s+)?(?:different|new|another)\s+pharmacy\b",
+    r"\b(?:check|lookup|look up|look for|search|find)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:different|new|another)\s+pharmacy\b",
+    r"\bwhat\s+tier\s+(?:is|are)\s+(?P<drug>.+)$",
+    r"\b(?:is|are)\s+(?:prior\s+authorization|prior\s+auth|preauth|step\s+therapy|quantity\s+limits?|a\s+quantity\s+limit)\s+(?:required|needed|applied?|there)?\s*(?:for|on)\s+(?P<drug>.+)$",
+    r"\b(?:is|are)\s+(?P<drug>.+?)\s+(?:covered|on\s+(?:my\s+)?formulary|in\s+(?:my\s+)?formulary)\b",
+    r"\b(?:does|do)\s+(?P<drug>.+?)\s+(?:require|need|have)\b",
+    r"\bhow\s+much\s+(?:will|does|would|is)?\s*(?P<drug>[a-z][a-z0-9\s-]+?)\s+(?:cost|run|be)\b",
+    r"\b(?:what|how\s+much)\s+(?:is|are|will|does)?\s*(?:the\s+)?(?:cost|price|pricing|copay|co\s+pay)\s+(?:for|of)?\s*(?P<drug>.+)$",
+    r"\bcoverage\s+for\s+(?P<drug>.+)$",
+    r"\b(?:check|lookup|look up|look for|search|find|price|cost|pricing|copay)\s+(?:for\s+)?(?P<drug>.+)$",
 )
 _PHARMACY_NAME_HINTS = {
     "cvs": "CVS",
@@ -159,8 +211,10 @@ class FormularyDomainPolicy:
         _normalize_plan_name_context(prepared)
         normalized_message = _normalize_text(message)
         pharmacy_change_requested = _is_pharmacy_change_request(normalized_message)
-        requested_drug_names = _extract_requested_drug_names(normalized_message)
+        requested_drug_specs = _extract_requested_drug_specs(normalized_message)
+        requested_drug_names = [spec["name"] for spec in requested_drug_specs]
         pending_plan_name = _pending_plan_name(prepared)
+        pricing_requested = _is_pricing_request(normalized_message)
 
         if pending_plan_name and prepared.get("planCode"):
             current_plan_name = str(prepared.get("planDescription") or "").strip()
@@ -199,6 +253,12 @@ class FormularyDomainPolicy:
             else:
                 prepared.pop("pendingPharmacyName", None)
 
+        if prepared.get("coverageDefaultPharmacyNpi") and (
+            pricing_requested or pharmacy_change_requested or pharmacy_names or zip_code
+        ):
+            for key in ("pharmacyNpi", "pharmacyName", "pharmacyUserConfirmed", "coverageDefaultPharmacyNpi"):
+                prepared.pop(key, None)
+
         if pharmacy_change_requested:
             previous_pharmacy_npi = prepared.get("pharmacyNpi")
             previous_pharmacy_name = prepared.get("pharmacyName")
@@ -228,6 +288,12 @@ class FormularyDomainPolicy:
                 prepared["pendingDrugName"] = requested_drug_names[0]
             else:
                 prepared.pop("pendingDrugName", None)
+
+            dose_hints = _dose_hints_by_drug(requested_drug_specs)
+            if dose_hints:
+                prepared["pendingDrugDoseHints"] = dose_hints
+            else:
+                prepared.pop("pendingDrugDoseHints", None)
 
             if len(requested_drug_names) > 1 or not _matches_current_drug(
                 requested_drug_names[0],
@@ -260,6 +326,17 @@ class FormularyDomainPolicy:
 
         adjusted: list[dict[str, Any]] = []
         service_type = _resolved_service_type(session_context)
+        if (
+            service_type == "U65"
+            and not session_context.get("pharmacyNpi")
+            and not _requires_user_pharmacy(session_context)
+        ):
+            default_npi = _u65_default_pharmacy_npi()
+            if default_npi:
+                session_context["pharmacyNpi"] = default_npi
+                session_context["coverageDefaultPharmacyNpi"] = True
+                session_context.pop("pharmacyUserConfirmed", None)
+
         pending_plan_name = _pending_plan_name(session_context)
         plan_is_resolved = bool(session_context.get("planCode") and service_type in {"U65", "O65"})
         needs_plan_resolution = bool(pending_plan_name and not plan_is_resolved)
@@ -313,6 +390,7 @@ class FormularyDomainPolicy:
         if (
             service_type == "U65"
             and not session_context.get("pharmacyNpi")
+            and _requires_user_pharmacy(session_context)
             and session_context.get("pendingPharmacyZipCode")
             and not _has_tool_call(adjusted, "find_pharmacy")
             and not _pending_pharmacy_names_have_history(session_context)
@@ -324,6 +402,13 @@ class FormularyDomainPolicy:
                         "args": find_pharmacy_args,
                     }
                 )
+
+        for coverage_call in _coverage_calls_from_context(session_context, tool_results):
+            if not _has_equivalent_call(adjusted, coverage_call) and not _has_coverage_result(
+                tool_results,
+                coverage_call.get("args") or {},
+            ):
+                adjusted.append(coverage_call)
 
         return [
             call
@@ -401,6 +486,11 @@ class FormularyDomainPolicy:
             ):
                 for key in _CONTEXT_UPDATE_KEYS:
                     remember(key, source.get(key))
+
+            auto_resolved_drug = _auto_resolve_search_result(args, result, session_context)
+            if auto_resolved_drug:
+                for key in _CONTEXT_UPDATE_KEYS:
+                    remember(key, auto_resolved_drug.get(key))
 
             if result.get("genericEquivalent"):
                 session_context["genericEquivalent"] = result["genericEquivalent"]
@@ -621,28 +711,27 @@ def _is_pharmacy_change_request(normalized_message: str) -> bool:
     return any(phrase in normalized_message for phrase in _PHARMACY_CHANGE_PHRASES)
 
 
+def _is_pricing_request(normalized_message: str) -> bool:
+    return any(term in normalized_message for term in _PRICING_INTENT_TERMS)
+
+
 def _extract_requested_drug_names(normalized_message: str) -> list[str]:
+    return [spec["name"] for spec in _extract_requested_drug_specs(normalized_message)]
+
+
+def _extract_requested_drug_specs(normalized_message: str) -> list[dict[str, Any]]:
     if _looks_like_option_selection(normalized_message):
         return []
     if not any(term in normalized_message for term in _COVERAGE_INTENT_TERMS):
         return []
 
-    patterns = (
-        r"\b(?:check|lookup|look up|look for|search|find|price|cost)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:at|with|using|near)\s+(?:a\s+)?(?:different|new|another)\s+pharmacy\b",
-        r"\b(?:check|lookup|look up|look for|search|find)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:different|new|another)\s+pharmacy\b",
-        r"\bwhat\s+tier\s+(?:is|are)\s+(?P<drug>.+)$",
-        r"\b(?:is|are)\s+(?P<drug>.+?)\s+(?:covered|on\s+(?:my\s+)?formulary|in\s+(?:my\s+)?formulary)\b",
-        r"\b(?:does|do)\s+(?P<drug>.+?)\s+(?:require|need|have)\b",
-        r"\bcoverage\s+for\s+(?P<drug>.+)$",
-        r"\b(?:check|lookup|look up|look for|search|find|price|cost)\s+(?:for\s+)?(?P<drug>.+)$",
-    )
-    for pattern in patterns:
+    for pattern in _REQUESTED_DRUG_PATTERNS:
         match = re.search(pattern, normalized_message)
         if not match:
             continue
-        drug_names = _split_requested_drug_names(match.group("drug"))
-        if drug_names:
-            return drug_names
+        drug_specs = _split_requested_drug_specs(match.group("drug"))
+        if drug_specs:
+            return drug_specs
     return []
 
 
@@ -654,6 +743,10 @@ def _looks_like_option_selection(normalized_message: str) -> bool:
 
 
 def _split_requested_drug_names(value: str) -> list[str]:
+    return [spec["name"] for spec in _split_requested_drug_specs(value)]
+
+
+def _split_requested_drug_specs(value: str) -> list[dict[str, Any]]:
     truncated = re.split(
         r"\b(?:at|near|using|under|on|plan|zipcode|zip\s+code|zip|within|different\s+pharmacy|another\s+pharmacy|new\s+pharmacy)\b",
         value,
@@ -665,12 +758,26 @@ def _split_requested_drug_names(value: str) -> list[str]:
         truncated,
     )
     parts = re.split(r"\s*(?:,|&|\band\b|\bplus\b)\s*", truncated)
-    cleaned = [_clean_requested_drug_name(part) for part in parts]
-    return list(dict.fromkeys(part for part in cleaned if part))
+    specs = []
+    seen = set()
+    for part in parts:
+        name = _clean_requested_drug_name(part)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        spec = {"name": name}
+        strengths = _extract_strength_hints(part)
+        form_hints = _extract_form_hints(part)
+        if strengths:
+            spec["strengthHints"] = strengths
+        if form_hints:
+            spec["formHints"] = form_hints
+        specs.append(spec)
+    return specs
 
 
 def _clean_requested_drug_name(value: str) -> str | None:
-    value = re.sub(r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|units?|iu|%)\b", " ", value)
+    value = re.sub(_STRENGTH_RE, " ", value)
     cleaned = re.sub(
         r"\b(?:drug|drugs|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|prior|authorization|quantity|limit|step|therapy|for|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
         " ",
@@ -678,6 +785,43 @@ def _clean_requested_drug_name(value: str) -> str | None:
     )
     cleaned = " ".join(cleaned.split())
     return cleaned or None
+
+
+def _extract_strength_hints(value: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            _normalize_strength_hint(match.group(0))
+            for match in re.finditer(_STRENGTH_RE, value)
+        )
+    )
+
+
+def _normalize_strength_hint(value: str) -> str:
+    return " ".join(value.lower().replace("gm", "g").split())
+
+
+def _extract_form_hints(value: str) -> list[str]:
+    normalized = _normalize_text(value)
+    hints = [
+        hint
+        for hint in _DRUG_FORM_HINTS
+        if re.search(rf"\b{re.escape(hint)}\b", normalized)
+    ]
+    return list(dict.fromkeys(hints))
+
+
+def _dose_hints_by_drug(specs: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    hints = {}
+    for spec in specs:
+        name = str(spec.get("name") or "").strip()
+        strength_hints = _string_values(spec.get("strengthHints"))
+        form_hints = _string_values(spec.get("formHints"))
+        if name and (strength_hints or form_hints):
+            hints[name] = {
+                **({"strengthHints": strength_hints} if strength_hints else {}),
+                **({"formHints": form_hints} if form_hints else {}),
+            }
+    return hints
 
 
 def _extract_pharmacy_names(normalized_message: str) -> list[str]:
@@ -753,6 +897,83 @@ def _is_stale_coverage_call(
     return False
 
 
+def _auto_resolve_search_result(
+    args: dict[str, Any],
+    result: dict[str, Any],
+    session_context: dict[str, Any],
+) -> dict[str, Any]:
+    drugs = result.get("drugs")
+    if not isinstance(drugs, list) or len(drugs) <= 1:
+        return {}
+
+    hint = _dose_hint_for_query(str(args.get("name") or result.get("query") or ""), session_context)
+    if not hint:
+        return {}
+
+    matches = [
+        drug
+        for drug in drugs
+        if isinstance(drug, dict) and _drug_matches_hint(drug, hint)
+    ]
+    if len(matches) != 1:
+        return {}
+
+    selected = matches[0]
+    return {
+        "drugId": selected.get("drugId"),
+        "drugName": selected.get("drugName"),
+        "drugDescription": selected.get("drugDescription"),
+    }
+
+
+def _dose_hint_for_query(query: str, session_context: dict[str, Any]) -> dict[str, Any]:
+    hints = session_context.get("pendingDrugDoseHints")
+    if not isinstance(hints, dict):
+        return {}
+
+    normalized_query = _normalize_text(query)
+    for name, hint in hints.items():
+        normalized_name = _normalize_text(str(name))
+        if not normalized_name or not isinstance(hint, dict):
+            continue
+        if normalized_name in normalized_query or normalized_query in normalized_name:
+            return hint
+    return {}
+
+
+def _drug_matches_hint(drug: dict[str, Any], hint: dict[str, Any]) -> bool:
+    searchable = _normalize_text(
+        " ".join(
+            str(value)
+            for value in (
+                drug.get("drugName"),
+                drug.get("drugDescription"),
+                drug.get("doseForm"),
+                drug.get("groupName"),
+            )
+            if value
+        )
+    )
+    strength_hints = _string_values(hint.get("strengthHints"))
+    form_hints = _string_values(hint.get("formHints"))
+    if strength_hints and not all(_normalize_text(item) in searchable for item in strength_hints):
+        return False
+    if form_hints and not all(_form_hint_matches(item, searchable) for item in form_hints):
+        return False
+    return bool(strength_hints or form_hints)
+
+
+def _form_hint_matches(hint: str, searchable: str) -> bool:
+    normalized_hint = _normalize_text(hint)
+    if normalized_hint in searchable:
+        return True
+    if normalized_hint == "xr":
+        return "extended release" in searchable
+    if normalized_hint == "er":
+        return "extended release" in searchable
+    return False
+
+
 def _coverage_call_has_unresolved_dependencies(
     call: dict[str, Any],
     *,
@@ -799,6 +1020,117 @@ def _coverage_call_has_unresolved_dependencies(
     if not _is_known_pharmacy_npi(pharmacy_npi, session_context):
         return True
 
+    return False
+
+
+def _requires_user_pharmacy(session_context: dict[str, Any]) -> bool:
+    intent = str(session_context.get("requestIntent") or "")
+    if intent in _PRICING_INTENTS:
+        return True
+    if session_context.get("pharmacyChangeRequested"):
+        return True
+    if intent == "coverage" and (
+        session_context.get("pendingPharmacyZipCode") or session_context.get("pendingPharmacyNames")
+    ):
+        return True
+    return intent not in _COVERAGE_DETAIL_INTENTS
+
+
+def _u65_default_pharmacy_npi() -> str:
+    return str(get_settings().u65_fallback_pharmacy_npi or "").strip()
+
+
+def _coverage_calls_from_context(
+    session_context: dict[str, Any],
+    tool_results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    service_type = _resolved_service_type(session_context)
+    if service_type not in {"U65", "O65"}:
+        return []
+
+    plan_code = str(session_context.get("planCode") or "").strip()
+    year = str(session_context.get("year") or session_context.get("planYear") or "").strip()
+    if not plan_code or not year:
+        return []
+
+    drug_ids = _confirmed_drug_ids(session_context)
+    if not drug_ids:
+        return []
+
+    if any(
+        envelope.get("tool") in {"search_drugs", "get_plans", "find_pharmacy"}
+        and not envelope.get("success")
+        for envelope in tool_results
+        if isinstance(envelope, dict)
+    ):
+        return []
+
+    calls: list[dict[str, Any]] = []
+    pharmacy_npis = _confirmed_pharmacy_npis(session_context) if service_type == "U65" else [""]
+    if service_type == "U65" and not pharmacy_npis:
+        return []
+
+    for drug_id in drug_ids:
+        for pharmacy_npi in pharmacy_npis:
+            args = {
+                "drugId": drug_id,
+                "planCode": plan_code,
+                "year": year,
+                "serviceType": service_type,
+            }
+            if service_type == "U65":
+                args["pharmacyNpi"] = pharmacy_npi
+            calls.append({"tool": "check_drug_coverage", "args": args})
+    return calls
+
+
+def _confirmed_drug_ids(session_context: dict[str, Any]) -> list[str]:
+    values = _string_values(session_context.get("comparedDrugIds"))
+    if values:
+        return values
+    value = str(session_context.get("drugId") or "").strip()
+    return [value] if value else []
+
+
+def _confirmed_pharmacy_npis(session_context: dict[str, Any]) -> list[str]:
+    values = _string_values(session_context.get("comparedPharmacyNpis"))
+    if values and str(session_context.get("requestIntent") or "") in _PRICING_INTENTS:
+        return values
+    value = str(session_context.get("pharmacyNpi") or "").strip()
+    return [value] if value else []
+
+
+def _string_values(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+def _has_equivalent_call(calls: list[dict[str, Any]], proposed: dict[str, Any]) -> bool:
+    proposed_tool = proposed.get("tool")
+    proposed_args = proposed.get("args") if isinstance(proposed.get("args"), dict) else {}
+    return any(
+        call.get("tool") == proposed_tool
+        and (call.get("args") if isinstance(call.get("args"), dict) else {}) == proposed_args
+        for call in calls
+    )
+
+
+def _has_coverage_result(tool_results: list[dict[str, Any]], args: dict[str, Any]) -> bool:
+    for envelope in tool_results:
+        if not isinstance(envelope, dict) or envelope.get("tool") != "check_drug_coverage":
+            continue
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        if (
+            str(result.get("drugId") or "") == str(args.get("drugId") or "")
+            and str(result.get("planCode") or "") == str(args.get("planCode") or "")
+            and str(result.get("planYear") or result.get("year") or "") == str(args.get("year") or "")
+            and str(result.get("serviceType") or "").upper() == str(args.get("serviceType") or "").upper()
+        ):
+            result_npi = str(result.get("pharmacyNpi") or "")
+            arg_npi = str(args.get("pharmacyNpi") or "")
+            if not arg_npi or result_npi == arg_npi:
+                return True
     return False
 
 

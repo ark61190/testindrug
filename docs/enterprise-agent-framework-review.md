@@ -12,14 +12,14 @@ longer truncates selectable options.
 
 The current project is a functional Drug Formulary sub-agent, but it is not yet
 an enterprise reusable AI agent framework. It has the right ingredients:
-FastAPI, DSPy, Bedrock, MCP discovery, Java MCP tools, memory interfaces, RAG
-interfaces, and tracing. The main architectural issue is
+FastAPI, DSPy, Bedrock, MCP discovery, Java MCP tools, session-state helpers,
+and capability metadata. The main architectural issue is
 that these pieces are still arranged around one drug formulary implementation.
 
 The target architecture should separate:
 
 - **Agent framework**: reusable turn lifecycle, DSPy runtime, MCP capability
-  registry/executor, LLM providers, memory, retrieval, observability, policy,
+  registry/executor, LLM provider, session storage, retrieval, telemetry, policy,
   config, and evaluation.
 - **Domain implementation**: formulary DSPy signatures, domain result models,
   MCP tool catalog metadata, safety boundaries, and evaluation examples.
@@ -43,19 +43,19 @@ No framework code should change for new domains.
 sequenceDiagram
     participant Parent as Parent Orchestrator
     participant Tool as FastMCP Tool
-    participant Orchestrator as AgentOrchestrator
-    participant Memory as MemoryStore
-    participant RAG as KnowledgeRetriever
+    participant Entrypoint as Drug Coverage Entrypoint
+    participant Graph as DrugCoverageGraphWorkflow
+    participant Session as Internal Session Context
     participant DSPy as DSPyAgenticWorkflow
     participant Registry as ToolRegistry
     participant MCP as Java MCP Server
     participant Bedrock as AWS Bedrock
 
-    Parent->>Tool: run_drug_coverage_subagent(request)
-    Tool->>Orchestrator: AgentTurnRequest
-    Orchestrator->>Memory: load session memory
-    Orchestrator->>RAG: retrieve context
-    Orchestrator->>DSPy: invoke(initial_state)
+    Parent->>Tool: drug_formulary_lookup(request)
+    Tool->>Entrypoint: DrugCoverageRequest
+    Entrypoint->>Session: load by session_id
+    Entrypoint->>Graph: invoke(initial_state)
+    Graph->>DSPy: invoke(policy-gated state)
     DSPy->>Bedrock: intent classification
     DSPy->>Bedrock: tool planning
     DSPy->>Registry: invoke_many(tool calls)
@@ -63,9 +63,10 @@ sequenceDiagram
     MCP-->>Registry: MCP envelope
     Registry-->>DSPy: tool result envelopes
     DSPy->>Bedrock: response generation
-    DSPy-->>Orchestrator: final_state
-    Orchestrator->>Memory: append assistant response
-    Tool-->>Parent: reply, options, context, tool summary
+    DSPy-->>Graph: final_state
+    Graph-->>Entrypoint: validated response state
+    Entrypoint->>Session: persist by session_id
+    Tool-->>Parent: reply, options, citations, response metadata
 ```
 
 ### Current Module Map
@@ -73,13 +74,10 @@ sequenceDiagram
 | Area | Current Files | Assessment |
 |---|---|---|
 | API shell | `app/main.py`, `service.py`, `app/routers/*` | Operational FastAPI shell for health/tool metadata; parent-orchestrator calls go through FastMCP. |
-| Agent orchestration | `app/agent/orchestrator.py`, `app/agent/agentic_workflow.py`, `app/framework/*`, `app/domains/formulary/*` | Framework contracts/session helpers now live under `app/framework`; formulary-specific context/result behavior lives under `app/domains/formulary`. |
+| Agent orchestration | `app/drug_agent/graph/builder.py`, `app/agent/agentic_workflow.py`, `app/framework/*`, `app/domains/formulary/*` | Framework contracts/session helpers now live under `app/framework`; formulary-specific context/result behavior lives under `app/domains/formulary`. |
 | DSPy | `app/dspy_programs/signatures.py`, `modules.py` | Runtime signatures and modules are centralized; curated eval examples remain future work. |
-| Bedrock/LLM | baseline: `app/bedrock_client.py`, `app/dspy_bedrock.py`, `app/llm/*`; current: `app/llm/bedrock.py` | Baseline had duplicated abstraction layers; current code consolidates Bedrock invocation, DSPy configuration, model failover, and provider usage capture. Streaming and full provider-agnostic DSPy contracts remain future work. |
+| Bedrock/LLM | current: `app/llm/bedrock.py` | Current code consolidates Bedrock invocation, DSPy configuration, model failover, and provider usage capture. Streaming and full provider-agnostic DSPy contracts remain future work. |
 | MCP | `app/mcp_client.py`, `app/tools/registry.py` | Correct boundary, but sync HTTP, local schema overrides, and registry/tool execution responsibilities are mixed. |
-| Memory | `app/memory/store.py` | Good interface, in-memory only, no retention/redaction policy. |
-| Knowledge/RAG | `app/knowledge/retrieval.py` | Placeholder only. |
-| Observability | `app/observability/tracing.py` | Lightweight trace events only; not OpenTelemetry/LangSmith complete. |
 | Java MCP reference | `java_mcp_reference/*` | Useful MCP/tool-contract reference; legacy deterministic Java chat controller files have been removed. |
 | Tests | `tests/*` | Good regression mechanics, but no live DSPy evals, MCP contract tests, load tests, or security tests. |
 
@@ -158,7 +156,7 @@ At baseline there were overlapping layers:
 
 - `app/bedrock_client.py`: boto3 Converse client
 - `app/llm/*`: provider abstraction
-- `app/dspy_bedrock.py`: DSPy adapter that calls `get_llm_provider("bedrock")`
+- legacy DSPy adapters outside `app/llm/bedrock.py`
 
 Impact:
 
@@ -199,8 +197,8 @@ Decision:
 
 There are two state concepts:
 
-- router `_sessions` and `_history`
-- orchestrator `MemoryStore`
+- FastMCP entrypoint sessions keyed by `session_id`
+- workflow-local state dictionaries passed through LangGraph/DSPy
 
 Impact:
 
@@ -341,36 +339,40 @@ This structure improves separation while keeping file count modest:
 app/
   main.py
   config.py
-  api.py                  # FastAPI routers and schemas for this small app
+  drug_agent/
+    api/
+    fastmcp_server.py
+    graph/
+    policies/
   framework/
-    runtime.py            # reusable AgentRuntime and turn lifecycle
-    dspy.py               # DSPy base contracts, compiler/evaluator hooks
+    agent_contracts.py
+    json_utils.py
     mcp.py                # MCP client, registry, executor
-    llm.py                # provider contract + Bedrock provider + DSPy LM
-    memory.py             # memory/session interfaces and in-memory impls
-    knowledge.py          # retrieval interfaces and no-op/vector impls
-    observability.py      # trace, metrics, logging, LangSmith/OTEL hooks
-    policy.py             # input/output/tool policy interfaces
+    session_state.py
   domains/
-    formulary.py          # formulary signatures, models, adapters
-    formulary_tools.yaml  # optional MCP metadata overlays, no Python branching
+    formulary/
+      policy.py
+  dspy_programs/
+    signatures.py
+    modules.py
+  llm/
+    base.py
+    bedrock.py
+  tools/
+    registry.py
 docs/
   enterprise-agent-framework-review.md
   adr/
 tests/
-  framework/
-  domains/formulary/
+  dspy_eval/
 ```
 
-Files to merge/remove over time:
+Files already consolidated or removed:
 
 | Current | Target |
 |---|---|
-| baseline `app/bedrock_client.py`, `app/llm/*`, `app/dspy_bedrock.py` | current `app/llm/bedrock.py`; future `app/framework/llm.py` if the reusable framework package is introduced |
+| legacy Bedrock/DSPy adapters | current `app/llm/bedrock.py`; future `app/framework/llm.py` if a reusable framework package is introduced |
 | `app/mcp_client.py`, `app/tools/registry.py` | `app/framework/mcp.py` plus optional domain YAML overlay |
-| `app/memory/store.py` | `app/framework/memory.py` |
-| `app/knowledge/retrieval.py` | `app/framework/knowledge.py` |
-| `app/observability/tracing.py` | `app/framework/observability.py` |
 | `app/agent/agentic_workflow.py` | `app/framework/runtime.py` + `app/domains/formulary.py` |
 | `app/routers/*`, `app/schemas.py` | `app/api.py` if the app remains small |
 | FastMCP subagent surface | `app/drug_agent/fastmcp_server.py` |

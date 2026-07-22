@@ -257,6 +257,75 @@ def test_formulary_policy_searches_drugs_and_named_pharmacies_with_zip():
     ]
 
 
+def test_formulary_policy_remembers_mixed_dose_hints_but_searches_bare_names():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="check Lipitor 10 mg and Metformin at CVS and Walgreens zip 35124",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+
+    adjusted = policy.adjust_tool_calls(
+        [],
+        session_context=session_context,
+        tool_results=[],
+    )
+
+    assert session_context["pendingDrugNames"] == ["lipitor", "metformin"]
+    assert session_context["pendingDrugDoseHints"] == {
+        "lipitor": {"strengthHints": ["10 mg"]}
+    }
+    assert adjusted[:2] == [
+        {"tool": "search_drugs", "args": {"name": "lipitor", "serviceType": "U65"}},
+        {"tool": "search_drugs", "args": {"name": "metformin", "serviceType": "U65"}},
+    ]
+
+
+def test_formulary_policy_auto_resolves_exact_dose_from_java_options():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="Is Lipitor 10 mg covered?",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+    search_result = {
+        "tool": "search_drugs",
+        "success": True,
+        "args": {"name": "lipitor", "serviceType": "U65"},
+        "result": {
+            "found": True,
+            "query": "lipitor",
+            "serviceType": "U65",
+            "drugs": [
+                {
+                    "drugId": "00071-0155-23",
+                    "drugName": "LIPITOR",
+                    "drugDescription": "Lipitor Oral Tablet 10 MG",
+                    "doseForm": "Tablet",
+                },
+                {
+                    "drugId": "00071-0156-23",
+                    "drugName": "LIPITOR",
+                    "drugDescription": "Lipitor Oral Tablet 20 MG",
+                    "doseForm": "Tablet",
+                },
+            ],
+            "agent": {"contextUpdates": {}, "responseOptions": []},
+        },
+    }
+
+    policy.merge_tool_results_into_context(session_context, [search_result])
+
+    assert session_context["drugId"] == "00071-0155-23"
+    assert session_context["drugDescription"] == "Lipitor Oral Tablet 10 MG"
+
+
 def test_formulary_policy_supports_look_for_without_misreading_option_selection():
     policy = FormularyDomainPolicy()
     session_context = policy.prepare_turn_context(

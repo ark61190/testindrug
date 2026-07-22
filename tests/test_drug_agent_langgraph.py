@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.domains.formulary.policy import FormularyDomainPolicy
 from app.drug_agent.api.entrypoint import response_from_final_state
 from app.drug_agent.graph.builder import DrugCoverageGraphWorkflow
 from tests.mock_formulary_mcp import MockFormularyRegistry
@@ -196,3 +200,139 @@ def test_response_model_status_mapping_for_needs_input():
     assert response.status == "needs_input"
     assert response.service_type == "U65"
     assert response.clarification_field == "plan_code"
+
+
+def test_u65_prior_authorization_uses_default_pharmacy_without_search():
+    context = {
+        "serviceType": "U65",
+        "planCode": "EAKTQCCBR",
+        "year": "2026",
+        "drugId": "00071-0155-23",
+        "requestIntent": "prior_authorization",
+    }
+    settings = SimpleNamespace(
+        default_year="2026",
+        default_pharmacy_radius=5,
+        u65_fallback_pharmacy_npi="0000000000",
+    )
+
+    with patch("app.domains.formulary.policy.get_settings", return_value=settings):
+        calls = FormularyDomainPolicy().adjust_tool_calls(
+            [],
+            session_context=context,
+            tool_results=[],
+        )
+
+    assert calls == [
+        {
+            "tool": "check_drug_coverage",
+            "args": {
+                "drugId": "00071-0155-23",
+                "planCode": "EAKTQCCBR",
+                "year": "2026",
+                "serviceType": "U65",
+                "pharmacyNpi": "0000000000",
+            },
+        }
+    ]
+    assert context["coverageDefaultPharmacyNpi"] is True
+
+
+def test_u65_pricing_does_not_use_default_pharmacy():
+    context = {
+        "serviceType": "U65",
+        "planCode": "EAKTQCCBR",
+        "year": "2026",
+        "drugId": "00071-0155-23",
+        "requestIntent": "pricing",
+    }
+    settings = SimpleNamespace(
+        default_year="2026",
+        default_pharmacy_radius=5,
+        u65_fallback_pharmacy_npi="0000000000",
+    )
+
+    with patch("app.domains.formulary.policy.get_settings", return_value=settings):
+        calls = FormularyDomainPolicy().adjust_tool_calls(
+            [],
+            session_context=context,
+            tool_results=[],
+        )
+
+    assert calls == []
+    assert "pharmacyNpi" not in context
+
+
+def test_prior_authorization_response_is_intent_specific_and_public():
+    final_state = {
+        "answer": "Full coverage draft from DSPy.",
+        "request_type": "new_request",
+        "intent": "prior_authorization",
+        "session_context": {"serviceType": "U65", "coverageDefaultPharmacyNpi": True},
+        "coverage_results": [
+            {
+                "drugId": "00071-0155-23",
+                "drugDescription": "Lipitor Oral Tablet 10 MG",
+                "planCode": "EAKTQCCBR",
+                "planDescription": "Blue Standardized Bronze",
+                "serviceType": "U65",
+                "covered": True,
+                "coverageDisplay": "Covered - Tier 3 (Preferred Brand)",
+                "tierDescription": "TIER_3:Preferred Brand",
+                "utilizationManagement": {
+                    "priorAuthorizationRequired": False,
+                    "stepTherapyRequired": False,
+                    "quantityLimitsApply": False,
+                    "quantityLimitDetail": "",
+                },
+                "planPricing": {"postDeductable": {"available": True, "totalPatientCost": 6.1}},
+                "pricingNote": "Pricing shown is an estimate based on your selected pharmacy.",
+            }
+        ],
+    }
+
+    response = response_from_final_state(final_state, trace_id="trace-pa")
+
+    assert response.answer.startswith(
+        "Lipitor Oral Tablet 10 MG: prior authorization is not required"
+    )
+    assert "Tier: TIER_3" not in response.answer
+    assert "drugId" not in response.results[0]
+    assert "planCode" not in response.results[0]
+    assert "planPricing" not in response.results[0]
+    assert "pricingNote" not in response.results[0]
+
+
+def test_selection_options_return_needs_input_status_without_exposing_context():
+    final_state = {
+        "answer": "I found matching drugs.",
+        "request_type": "new_request",
+        "intent": "coverage",
+        "service_type": "U65",
+        "ui_state": "SELECTION_REQUIRED",
+        "response_options": [
+            {
+                "label": "Lipitor Oral Tablet 10 MG",
+                "value": "00071-0155-23",
+                "sourceTool": "search_drugs",
+            },
+            {
+                "label": "Lipitor Oral Tablet 20 MG",
+                "value": "00071-0156-23",
+                "sourceTool": "search_drugs",
+            },
+        ],
+        "session_context": {
+            "pendingDrugNames": ["lipitor"],
+            "optionHistory": {"search_drugs": []},
+        },
+    }
+
+    response = response_from_final_state(final_state, trace_id="trace-selection")
+
+    assert response.status == "needs_input"
+    assert response.requires_user_input is True
+    assert response.clarification_field == "drug_id"
+    assert response.clarification_question == "Which exact drug strength or form should I use?"
+    assert response.answer.endswith("Which exact drug strength or form should I use?")
+    assert response.results == []

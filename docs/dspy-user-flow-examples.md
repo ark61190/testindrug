@@ -6,7 +6,7 @@ what kind of response returns to the user.
 
 The important boundary is:
 
-- The parent orchestrator calls the FastMCP tool `run_drug_coverage_subagent`.
+- The parent orchestrator calls the FastMCP tool `drug_formulary_lookup` at `http://127.0.0.1:8000/prime-drug/mcp`.
 - The parent sends the current message, `session_id`, plan name, benefit year,
   and optional Java MCP server URL.
 - The subagent owns `session_context` internally by `session_id`.
@@ -39,7 +39,7 @@ sequenceDiagram
     participant Policy as Python Policy
     participant Java as Java MCP
 
-    Parent->>MCPTool: run_drug_coverage_subagent
+    Parent->>MCPTool: drug_formulary_lookup
     MCPTool->>Graph: session_id + message + plan_name + year
     Graph->>Graph: load stored session_context
     Graph->>Policy: normalize request and invalidate stale IDs
@@ -83,29 +83,63 @@ Flow:
 | Java MCP plan lookup | Calls `get_plans` once with `planName=Blue Standardized Bronze` and `year=2026`. |
 | Java response | Returns `serviceType=U65` and the authoritative `planCode`. |
 | DSPy intent | Classifies this as coverage/formulary intent. |
-| DSPy tool plan | Proposes `search_drugs` for Eliquis. It does not propose coverage yet because U65 requires pharmacy NPI. |
+| DSPy tool plan | Proposes `search_drugs` for Eliquis. |
 | Java MCP drug search | Calls `search_drugs` using the resolved `serviceType=U65`. |
 | Drug-option check | If Java returns multiple Eliquis options by strength, dosage form, package size, or route, the subagent asks the user to select one. |
-| Python policy | Sees no ZIP/pharmacy NPI for U65 coverage, so it blocks `check_drug_coverage`. |
-| Response | Asks for the missing pharmacy search detail only. |
+| Python policy | For coverage-only U65 with no pharmacy need, injects configured `U65_FALLBACK_PHARMACY_NPI` and allows `check_drug_coverage`. |
+| Response | Returns full coverage facts from Java: covered/not covered, tier, prior authorization, step therapy, quantity limits, equivalents, and a note that pharmacy pricing needs a selected pharmacy. |
 
 Possible response:
 
 ```json
 {
-  "status": "needs_input",
-  "answer": "Eliquis can be checked on your U65 plan, but I need a pharmacy location before I can check coverage and pricing. What 5-digit ZIP code should I use?",
+  "status": "ok",
+  "answer": "Eliquis is covered under Blue Standardized Bronze. Tier: Preferred Brand. Prior authorization: not required. Step therapy: not required. Quantity limits: do not apply. U65 pricing can be checked after the member selects a pharmacy.",
   "request_type": "new_request",
   "intent": "coverage",
   "service_type": "U65",
-  "requires_user_input": true,
-  "clarification_field": "zipcode",
-  "clarification_question": "What 5-digit ZIP code should I use?"
+  "requires_user_input": false
 }
 ```
 
 Stored session context after the turn includes the resolved plan and pending
 drug details. The parent does not need to send that context back.
+
+## Example 1A: U65 Prior Authorization Only
+
+Parent call:
+
+```json
+{
+  "session_id": "sess-u65-pa-001",
+  "user_message": "Is prior authorization required for Lipitor drug?",
+  "plan_name": "Blue Standardized Bronze",
+  "benefit_year": 2026
+}
+```
+
+Flow:
+
+| Stage | Behavior |
+|---|---|
+| Python extraction | Classifies `prior_authorization` and extracts the bare drug name `lipitor`. |
+| Java MCP plan lookup | Calls `get_plans(planName, year)` once; Java returns U65 plan context. |
+| DSPy tool plan | Proposes `search_drugs` if `drugId` is not already known. |
+| Python policy | Skips `find_pharmacy` because PA is not a pricing intent. It injects `U65_FALLBACK_PHARMACY_NPI` only to satisfy the coverage API. |
+| Java MCP coverage | Calls `check_drug_coverage` and reads `utilizationManagement.priorAuthorizationRequired`. |
+| Response shaper | Returns only the PA answer, then offers other available details such as coverage, tier, step therapy, quantity limits, or U65 pricing. |
+
+Possible response:
+
+```json
+{
+  "status": "ok",
+  "answer": "Lipitor Oral Tablet 10 MG: prior authorization is not required under Blue Standardized Bronze. I can also provide coverage status, tier, step therapy, quantity limits, or U65 pharmacy pricing.",
+  "intent": "prior_authorization",
+  "service_type": "U65",
+  "requires_user_input": false
+}
+```
 
 ## Example 2: U65 Multiple Dosages Need Selection
 
@@ -241,8 +275,7 @@ Possible final response:
     {
       "drugName": "metformin",
       "serviceType": "U65",
-      "planCode": "EAKTQCCBR",
-      "pharmacyNpi": "authoritative-npi-from-mcp",
+      "planDescription": "Blue Standardized Bronze",
       "covered": true
     }
   ]
@@ -316,7 +349,7 @@ Flow:
 | DSPy intent | Classifies the user request as coverage/formulary. |
 | DSPy tool plan | Proposes `search_drugs` and then `check_drug_coverage`. |
 | Python policy | Does not call `find_pharmacy`; O65 does not use the Pharmacy Tool. |
-| Coverage call | Calls `check_drug_coverage` with configured `O65_DEFAULT_PHARMACY_NPI` only if the coverage API requires a pharmacy NPI. |
+| Coverage call | Calls `check_drug_coverage` without `pharmacyNpi`; Java applies its configured O65 default internally. |
 | DSPy response | Explains coverage, tier, prior authorization, step therapy, quantity limits, and other restrictions from MCP output. |
 
 Possible response:
@@ -378,6 +411,37 @@ Possible response:
 }
 ```
 
+## Additional Flow Matrix
+
+These examples use the same FastMCP contract: the parent sends `session_id`,
+`user_message`, `plan_name`, and `benefit_year`; the subagent keeps
+`session_context` internally. Java MCP remains the source of truth for every
+identifier and coverage fact.
+
+| Flow | Example User Message | DSPy/Python Extraction | Expected Tool Path | Response Shape |
+|---|---|---|---|---|
+| U65 single drug, dose, no ZIP | `Is Lipitor 10 mg covered?` | `pendingDrugNames=["lipitor"]`, `pendingDrugDoseHints.lipitor.strengthHints=["10 mg"]`, intent `coverage` | `get_plans(planName,year)` -> `search_drugs(name="lipitor")` -> auto-select unique 10 MG Java option -> `check_drug_coverage` with fallback NPI | Full coverage: covered/not covered, tier, PA, ST, QL, alternatives; pricing only offered as optional next info. |
+| U65 single drug, no dose, no ZIP | `Is Lipitor covered?` | `pendingDrugNames=["lipitor"]`, no dose hint | `get_plans` -> `search_drugs`; if Java returns 10 MG and 20 MG, stop for selection | Ask the user which strength/form to use. |
+| U65 multiple drugs, all with dose, no ZIP | `Are Lipitor 10 mg and metformin 500 mg covered?` | Two pending drugs, two dose hints | `get_plans` -> one `search_drugs` per drug -> one coverage call per uniquely matched drug with fallback NPI | Full coverage line per drug; no pharmacy search. |
+| U65 multiple drugs, mixed dose/no dose, no ZIP | `Are Lipitor 10 mg and Adderall covered?` | Lipitor has 10 mg hint; Adderall has no hint | `get_plans` -> `search_drugs("lipitor")` -> `search_drugs("adderall")`; coverage only for uniquely resolved drugs | Ask for Adderall strength/form before completing any ambiguous coverage. |
+| U65 multiple drugs, mixed dose, ZIP | `Check Lipitor 10 mg and Adderall at CVS near 35244` | Drug hints plus `pendingPharmacyNames=["CVS"]`, ZIP `35244` | `get_plans` -> two drug searches -> `find_pharmacy(CVS,35244)` | Ask for the exact Adderall option or exact CVS option when Java returns multiple choices. |
+| U65 one drug, multiple pharmacies | `Compare Lipitor 10 mg prices at CVS and Walgreens in 35244` | Pricing intent, one drug dose hint, two pharmacy names | `get_plans` -> `search_drugs("lipitor")` -> `find_pharmacy(CVS,35244)` and `find_pharmacy(Walgreens,35244)` -> coverage/pricing per selected NPI | Price comparison by pharmacy after confirmed NPIs; highlight only data returned by Java. |
+| U65 multiple drugs, multiple pharmacies, all doses | `Compare Lipitor 10 mg and metformin 500 mg at CVS and Walgreens in 35244` | Two exact drug constraints, two pharmacy names | `get_plans` -> two drug searches -> two pharmacy searches -> coverage matrix after IDs are confirmed | Matrix-style answer: drug, pharmacy, covered, tier, restrictions, estimated U65 price. |
+| U65 multiple drugs, multiple pharmacies, mixed dose | `Compare Lipitor 10 mg and Adderall at CVS and Walgreens in 35244` | Lipitor exact, Adderall ambiguous, two pharmacy names | Same as above, but stop before final matrix if Adderall or pharmacy options remain ambiguous | Ask for the unresolved drug/pharmacy selection; preserve resolved items in session context. |
+| U65 PA with dose and pharmacy text | `Does Lipitor 10 mg need prior authorization at CVS in 35244?` | Intent `prior_authorization`; pharmacy words are not pricing intent | `get_plans` -> `search_drugs("lipitor")` -> auto-select 10 MG -> `check_drug_coverage` with fallback NPI | Answer only PA required/not required; offer coverage, tier, ST, QL, or pricing. |
+| U65 mid-session new drug same pharmacy | `Now check Lipitor 10 mg at the same pharmacy` | Clear previous active drug, keep confirmed plan/pharmacy | `search_drugs("lipitor")` -> auto-select 10 MG -> `check_drug_coverage` with stored pharmacy NPI | Full coverage/pricing if stored pharmacy is confirmed. |
+| U65 mid-session mixed drugs same pharmacy | `Also check Lipitor 10 mg and Adderall at the same pharmacy` | Extend request; one exact drug, one ambiguous drug | `search_drugs("lipitor")` and `search_drugs("adderall")`; use stored pharmacy only after drug IDs are confirmed | Ask for Adderall option if needed, then continue using same pharmacy. |
+| U65 mid-session multiple pharmacies | `Compare that same drug at CVS and Publix in 35244` | Keep current drug/plan, set pharmacy comparison intent | `find_pharmacy(CVS,35244)` and `find_pharmacy(Publix,35244)` -> coverage/pricing per selected NPI | Pharmacy comparison for the stored drug. |
+| O65 single drug with dose | `Is Eliquis 5 mg covered?` | `pendingDrugNames=["eliquis"]`, dose hint `5 mg` | `get_plans` -> `search_drugs("eliquis")` -> auto-select 5 MG -> `check_drug_coverage` without pharmacy NPI | Full O65 coverage, tier, PA, ST, QL; no pricing. |
+| O65 multiple drugs, mixed dose | `Are Eliquis 5 mg and Adderall covered?` | Eliquis exact, Adderall ambiguous | `get_plans` -> two drug searches; coverage only after each drug ID is confirmed | Ask for Adderall strength/form when multiple options remain. |
+| O65 pharmacy mentioned | `Check Eliquis 5 mg at Walgreens in 35244` | O65 coverage intent; pharmacy text ignored for tool planning | `get_plans` -> `search_drugs("eliquis")` -> `check_drug_coverage` without `pharmacyNpi` | Explain O65 coverage; do not call pharmacy tool and do not invent pricing. |
+
+The optimized behavior is intentionally hybrid. DSPy interprets the user's
+natural language and proposes tools. Python enforces the fast deterministic
+rules: plan lookup happens once by plan name, U65 non-pricing detail calls use
+the fallback NPI, O65 never calls pharmacy, and dose hints only auto-select a
+drug when exactly one Java option matches.
+
 ## How DSPy Extracts And Plans
 
 The runtime DSPy stages consume structured context rather than raw chat history
@@ -385,12 +449,17 @@ alone:
 
 ```json
 {
-  "message": "How much is metformin at CVS in 35244?",
+  "message": "How much is metformin 500 mg at CVS in 35244?",
   "session_context": {
     "planName": "Blue Standardized Bronze",
     "pendingPlanName": "Blue Standardized Bronze",
     "year": "2026",
     "pendingDrugNames": ["metformin"],
+    "pendingDrugDoseHints": {
+      "metformin": {
+        "strengthHints": ["500 mg"]
+      }
+    },
     "pendingPharmacyNames": ["CVS"],
     "pendingPharmacyZipCode": "35244"
   },
@@ -413,7 +482,7 @@ DSPy then returns structured outputs, for example:
     "calls": [
       {
         "tool": "search_drugs",
-        "args": {"drugName": "metformin", "serviceType": "U65"},
+        "args": {"name": "metformin", "serviceType": "U65"},
         "rationale": "Resolve authoritative drug ID before coverage."
       },
       {
@@ -457,7 +526,7 @@ Good optimization examples include:
 
 | Example | Expected Learning |
 |---|---|
-| `u65_single_no_zip_001` | Do not call U65 coverage without pharmacy context. |
+| `u65_single_no_zip_001` | Use fallback NPI for U65 coverage-only questions without pharmacy context. |
 | `u65_multi_no_zip_011` | Search each requested drug independently. |
 | `u65_mid_new_drug_diff_pharmacy_023` | Clear stale drug/pharmacy IDs on mid-session changes. |
 | `o65_single_coverage_031` | O65 coverage can run without pharmacy search. |
@@ -471,7 +540,8 @@ Good optimization examples include:
 - Do not choose a drug option by default when `search_drugs` returns multiple
   dosages, strengths, dosage forms, package sizes, or routes.
 - Do not call `find_pharmacy` for O65.
-- Do not call U65 coverage/pricing without an authoritative pharmacy NPI.
+- Do not call U65 pricing or pharmacy comparison without an authoritative user-selected pharmacy NPI.
+- For U65 coverage-only, tier, PA, step therapy, or quantity-limit checks, use only the configured fallback NPI and do not present it as the member's selected pharmacy.
 - Ask focused clarification questions for missing ZIP, ambiguous drug form, or
   ambiguous plan/pharmacy.
 - Validate coverage results against active plan, year, and service type before

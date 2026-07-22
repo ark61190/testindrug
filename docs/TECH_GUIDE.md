@@ -37,7 +37,6 @@ Configuration:
 - `AWS_REGION`
 - `BEDROCK_MODEL_ID`
 - `BEDROCK_FAILOVER_MODEL_IDS`
-- `LLM_PROVIDER=bedrock`
 
 Future Bedrock models should be added through configuration and provider abstractions, not scattered through business logic.
 
@@ -186,8 +185,8 @@ If MCP does not return a field, the response should say that the information was
 
 ## Parent-Orchestrator Tool
 
-The production integration point is the FastMCP `run_drug_coverage_subagent`
-tool. Local UI chat routing is not part of the production app surface. Plan
+The production integration point is the FastMCP `drug_formulary_lookup` tool at
+`http://127.0.0.1:8000/prime-drug/mcp`. Local UI chat routing is not part of the production app surface. Plan
 resolution, clarification, tool selection, and response generation belong to
 LangGraph, DSPy, the agent runtime, and MCP capability metadata.
 
