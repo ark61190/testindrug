@@ -9,8 +9,8 @@ on top of reusable framework boundaries.
 
 ```mermaid
 flowchart LR
-    UI["Plain Chat UI / Parent Orchestrator"] --> API["FastAPI API Shell"]
-    API --> ORCH["AgentOrchestrator"]
+    PARENT["Parent Orchestrator"] --> MCPTOOL["FastMCP Tool"]
+    MCPTOOL --> ORCH["AgentOrchestrator"]
     ORCH --> MEM["MemoryStore"]
     ORCH --> RAG["KnowledgeRetriever"]
     ORCH --> WF["DSPyAgenticWorkflow"]
@@ -47,9 +47,9 @@ Plain chat UI or parent orchestrator
 -> Java MCP tools
 ```
 
-The `/prime-drug-rest-api/druglookup/chat/start` endpoint now creates a plain
-session and does not inject U65/O65 choices. DSPy and MCP capability metadata
-own clarification and tool planning.
+The plain UI chat endpoint has been removed from the production app. Parent
+orchestrators call the FastMCP `run_drug_coverage_subagent` tool and can pass
+the Java MCP base URL as `mcp_server_url` when they need a scoped backend.
 
 ## MCP Tool Contract Updates
 
@@ -92,4 +92,3 @@ be required.
 The framework split is covered by `tests/test_framework_boundaries.py` in
 addition to the existing API, scenario, full conversation, and performance
 tests.
-

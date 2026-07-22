@@ -65,7 +65,23 @@ class ToolRegistry:
             cls._instance._tool_defs_by_name = {}
             cls._instance._degraded = False
             cls._instance._last_discovered_at = None
+            cls._instance._client = None
         return cls._instance
+
+    @classmethod
+    def from_client(cls, client: Any) -> "ToolRegistry":
+        """Create an isolated registry for a caller-provided MCP client."""
+
+        registry = object.__new__(cls)
+        registry._tool_defs = []
+        registry._tool_defs_by_name = {}
+        registry._degraded = False
+        registry._last_discovered_at = None
+        registry._client = client
+        return registry
+
+    def _mcp_client(self) -> Any:
+        return self._client or get_mcp_client()
 
     def _ensure(self) -> None:
         if not self._tool_defs:
@@ -77,7 +93,7 @@ class ToolRegistry:
             return
 
         try:
-            client = get_mcp_client()
+            client = self._mcp_client()
             self._set_tool_definitions(_enhance_tool_definitions(client.tool_definitions()))
             self._degraded = False
             self._last_discovered_at = time.time()
@@ -262,7 +278,7 @@ class ToolRegistry:
         if self._degraded:
             return self._execute_fallback(name, args)
         try:
-            result = get_mcp_client().call_tool(
+            result = self._mcp_client().call_tool(
                 name,
                 args,
                 correlation_id=correlation_id,

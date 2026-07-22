@@ -1,12 +1,16 @@
-# Prime Drug Formulary Chat Agent
+# Prime Drug Coverage Subagent
 
-Prime Drug Formulary Chat Agent is a FastAPI, DSPy, AWS Bedrock, and MCP-based chat agent for prescription drug formulary questions. It helps users check drug coverage, plan availability, tiers, utilization restrictions, pharmacy-based U65 pricing, and formulary alternatives using MCP tool outputs as the source of truth.
+Prime Drug Coverage Subagent is a FastMCP, FastAPI, LangGraph, DSPy, AWS Bedrock, and MCP-based subagent for prescription drug formulary questions. It helps users check drug coverage, plan availability, tiers, utilization restrictions, pharmacy-based U65 pricing, and formulary alternatives using MCP tool outputs as the source of truth.
 
 This is not a clinical or medical advice chatbot. Responses are limited to formulary and coverage decision support.
 
 ## What This Project Does
 
-The application accepts chat messages, uses DSPy modules and formulary domain policy to interpret intent and request context, plans MCP tool calls, executes tools against the Java-backed MCP server, and returns grounded answers. It supports human-readable chat responses and structured JSON responses for parent orchestrators or API clients.
+The production integration point is a FastMCP tool named `run_drug_coverage_subagent`. It accepts a parent-orchestrator request, uses a LangGraph-controlled formulary workflow for deterministic state handling, delegates bounded reasoning to DSPy modules, executes tools against the Java-backed MCP server URL, and returns a grounded structured JSON response.
+
+The production architecture is documented in `docs/production-hybrid-architecture.md`.
+Detailed U65/O65 user flows with DSPy extraction, planning, tool calls, and
+responses are documented in `docs/dspy-user-flow-examples.md`.
 
 ## Drug Formulary Chat Agent
 
@@ -25,7 +29,7 @@ The agent must not recommend treatment, diagnose conditions, or advise a member 
 
 `U65` means Individual or Under-65 coverage. U65 pricing is pharmacy-based, so the agent must resolve a pharmacy before asking for coverage/pricing.
 
-`O65` means Medicare or Over-65 coverage. O65 does not use the Pharmacy Tool. The coverage tool still requires a `pharmacyNpi`, so the agent injects `O65_DEFAULT_PHARMACY_NPI` from configuration. O65 responses should not show pricing unless the Coverage Tool explicitly returns valid pricing.
+`O65` means Medicare or Over-65 coverage. O65 does not use the Pharmacy Tool. The coverage tool still requires a `pharmacyNpi`, so the agent injects `O65_DEFAULT_PHARMACY_NPI` from configuration. O65 member pricing requests are blocked deterministically; O65 coverage responses should not invent pricing.
 
 ## Tool Orchestration Flow
 
@@ -37,8 +41,9 @@ The agent must not recommend treatment, diagnose conditions, or advise a member 
 4. Ask a follow-up if required fields are missing.
 5. Call Pharmacy Tool with ZIP/radius.
 6. Call Search Drugs Tool once per drug using the resolved `serviceType`.
-7. Call Coverage Tool once per drug with `drugId`, `planCode`, `year`, `serviceType=U65`, and `pharmacyNpi` from the Pharmacy Tool.
-8. Generate a grounded response with structured JSON metadata.
+7. If Search Drugs returns multiple strengths, dosage forms, package sizes, or routes for the same drug, ask the user to select the exact drug option before coverage.
+8. Call Coverage Tool once per drug with `drugId`, `planCode`, `year`, `serviceType=U65`, and `pharmacyNpi` from the Pharmacy Tool.
+9. Generate a grounded response with structured JSON metadata.
 
 ### O65 Flow
 
@@ -47,13 +52,16 @@ The agent must not recommend treatment, diagnose conditions, or advise a member 
 3. If only a plan name is known, call Get Plans Tool once with `planName` and `year`; Java MCP resolves `planCode` and `serviceType`.
 4. Ask a follow-up if required fields are missing.
 5. Call Search Drugs Tool once per drug using the resolved `serviceType`.
-6. Do not call Pharmacy Tool.
-7. Call Coverage Tool once per drug with configured `O65_DEFAULT_PHARMACY_NPI`.
-8. Generate a grounded response without invented pricing.
+6. If Search Drugs returns multiple strengths, dosage forms, package sizes, or routes for the same drug, ask the user to select the exact drug option before coverage.
+7. Do not call Pharmacy Tool.
+8. Call Coverage Tool once per drug with configured `O65_DEFAULT_PHARMACY_NPI`.
+9. Generate a grounded response without invented pricing.
 
 ### Multiple Drug Flow
 
 For multi-drug queries, the planner searches each drug and checks coverage separately. Partial failures are preserved so one failed drug lookup does not hide successful results for other drugs.
+
+Each drug can have multiple dosages, strengths, dosage forms, package sizes, or routes. The agent must treat those as separate authoritative drug options from `search_drugs`; it should not choose one by default unless the user's request or prior selection uniquely identifies it.
 
 ## MCP Tools
 
@@ -85,7 +93,28 @@ DSPy owns natural-language reasoning and generation. The project includes module
 - `ToolExecutionPlanner`: optional deeper DSPy pass for dependency resolution when enabled.
 - `ResponseSynthesizer`: generates grounded human-readable and structured responses.
 
-DSPy programs live in `app/dspy_programs/`; the production chat path does not use legacy deterministic planners.
+DSPy programs live in `app/dspy_programs/`. The production chat path is wrapped by `app/drug_agent/graph/builder.py`, which handles session state, plan-name resolution, invalidation, policy gates, checkpointing, and result validation before and after DSPy/MCP execution.
+
+## FastMCP Tool
+
+Run the subagent as an MCP tool server:
+
+```bash
+python mcp_service.py
+```
+
+The parent orchestrator should call `run_drug_coverage_subagent` with:
+
+- `session_id`
+- `user_message`
+- `plan_name`
+- `benefit_year`
+- optional `user_id`
+- optional `mcp_server_url`
+
+The subagent owns `session_context` internally. It loads and saves that context by `session_id`, so the parent orchestrator does not need to carry drug, pharmacy, plan, or pending-clarification state between turns.
+
+`mcp_server_url` is the Java MCP base URL, for example `http://host:8080/prime-drug-rest-api/mcp`. If it is omitted, the agent uses the configured `MCP_BASE_URL` or Kong settings.
 
 ## AWS Bedrock Usage
 
@@ -117,11 +146,16 @@ app/
   agent/
     orchestrator.py            Central sub-agent turn boundary
     agentic_workflow.py        DSPy plan/execute/respond loop
+  drug_agent/
+    api/                       Main-orchestrator subagent contract
+    fastmcp_server.py          FastMCP parent-orchestrator tool
+    graph/                     LangGraph workflow and route guards
+    policies/                  Pricing, invalidation, and result validation
   framework/
     agent_contracts.py         Reusable runtime contracts
     json_utils.py              Generic JSON parsing helpers
     mcp.py                     Framework MCP boundary
-    session_state.py           API/session state translation
+    session_state.py           Subagent/session state translation
   domains/
     formulary/
       policy.py                Formulary-specific context/result policy
@@ -139,8 +173,6 @@ app/
   observability/
     tracing.py                 Trace context
   routers/
-    chat.py                    Plain chat transport endpoint
-    structured_chat.py         Structured /chat endpoint
     tools.py                   MCP capability endpoints
     health.py                  Health endpoint
   tools/
@@ -167,6 +199,12 @@ cp .env.example .env
 Edit `.env`, then run:
 
 ```bash
+python mcp_service.py
+```
+
+For local API health and tool metadata checks, run the FastAPI shell separately:
+
+```bash
 fastapi dev service.py
 ```
 
@@ -174,8 +212,6 @@ Open:
 
 - API docs: http://localhost:8000/docs
 - Health: http://localhost:8000/health
-- Structured chat: `POST /chat`
-- UI chat: `POST /prime-drug-rest-api/druglookup/chat`
 
 ## Environment Variables
 
@@ -247,4 +283,4 @@ No direct UI or API code should invoke tools.
 
 ## Current Migration Notes
 
-The live FastAPI chat endpoints route through `AgentOrchestrator` and `DSPyAgenticWorkflow`. MCP tool usage is selected by DSPy from discovered capability metadata; deterministic Python logic is limited to request/session handling, tool contract validation, error handling, and context merging.
+The live parent-orchestrator entrypoint is the FastMCP `run_drug_coverage_subagent` tool. It routes through the LangGraph drug coverage workflow, which delegates bounded reasoning to `DSPyAgenticWorkflow`. MCP tool usage is proposed by DSPy from discovered capability metadata, then validated by deterministic Python before execution.

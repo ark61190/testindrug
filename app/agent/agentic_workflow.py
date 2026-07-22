@@ -134,6 +134,12 @@ class DSPyAgenticWorkflow:
         )
 
     def _build_context_json_timed(self, turn: AgentTurn, performance: dict[str, int]) -> str:
+        """
+        Build the context payload used by downstream DSPy calls.
+
+        Called before intent parsing, before later tool-planning rounds, and
+        before final response synthesis so each DSPy stage sees current state.
+        """
         stage_started = time.perf_counter()
         context_json = self._build_context_json(
             message=turn.message,
@@ -151,6 +157,12 @@ class DSPyAgenticWorkflow:
         context_json: str,
         performance: dict[str, int],
     ) -> tuple[str, str]:
+        """
+        Run the DSPy intent parser for the current user turn.
+
+        Called once after context assembly and before any MCP tool planning so
+        the planner can receive a compact intent label plus rationale.
+        """
         stage_started = time.perf_counter()
         prediction = self.intent_parser.forward(
             user_message=turn.message,
@@ -214,6 +226,12 @@ class DSPyAgenticWorkflow:
         tool_results: list[dict[str, Any]],
         performance: dict[str, int],
     ) -> dict[str, Any]:
+        """
+        Ask DSPy for the next MCP tool plan.
+
+        Called once per tool-loop round. The returned JSON is parsed and then
+        validated by Python before any tool call is allowed to execute.
+        """
         stage_started = time.perf_counter()
         prediction = self.tool_planner.forward(
             intent=intent,
@@ -236,6 +254,12 @@ class DSPyAgenticWorkflow:
         tool_results: list[dict[str, Any]],
         performance: dict[str, int],
     ) -> str:
+        """
+        Optionally ask DSPy to resolve dependencies in a proposed tool plan.
+
+        Called immediately after `_plan_tools` when execution planning is
+        enabled. If disabled, the original tool-plan JSON is returned unchanged.
+        """
         if not self.use_execution_planner or self.execution_planner is None:
             return tool_plan_json
 
@@ -286,6 +310,13 @@ class DSPyAgenticWorkflow:
         plan_history: list[dict[str, Any]],
         performance: dict[str, int],
     ) -> ResponseDraft:
+        """
+        Run the DSPy response synthesizer to produce the final answer.
+
+        Called after the tool loop stops, using the latest context and compacted
+        MCP outputs. Python fills fallback text/options if the DSPy output is
+        missing required response pieces.
+        """
         stage_started = time.perf_counter()
         prediction = self.response_synthesizer.forward(
             user_message=turn.message,
@@ -397,6 +428,14 @@ class DSPyAgenticWorkflow:
         retrieved_context: list[dict[str, Any]],
         tool_results: list[dict[str, Any]],
     ) -> str:
+        """
+        Assemble the JSON context passed into DSPy modules.
+
+        Called through `_build_context_json_timed`. By default Python builds the
+        context deterministically; when enabled, `ContextBuilderProgram.forward`
+        compresses memory/retrieval/session inputs before Python appends current
+        tool results and contract metadata.
+        """
         if not self.use_context_builder:
             return self.domain_policy.plain_context_json(
                 message=message,
@@ -435,6 +474,13 @@ class DSPyAgenticWorkflow:
         )
 
     def _capabilities_json(self) -> str:
+        """
+        Serialize discovered MCP capabilities for the DSPy tool planner.
+
+        Called by `_plan_tools` on each planning round. The payload may be
+        cached per workflow instance because tool schemas are usually stable
+        during a request/session.
+        """
         if self.cache_capabilities and self._capabilities_json_cache:
             return self._capabilities_json_cache
 
@@ -503,13 +549,29 @@ class DSPyAgenticWorkflow:
         return names
 
 
-_AGENTIC_WORKFLOW: DSPyAgenticWorkflow | None = None
+_AGENTIC_WORKFLOW: Any | None = None
+_DSPY_AGENTIC_WORKFLOW: DSPyAgenticWorkflow | None = None
 
 
-def get_agentic_workflow() -> DSPyAgenticWorkflow:
+def get_dspy_agentic_workflow() -> DSPyAgenticWorkflow:
+    """Return the raw DSPy loop for tests and targeted diagnostics."""
+
+    global _DSPY_AGENTIC_WORKFLOW
+    if _DSPY_AGENTIC_WORKFLOW is None:
+        _DSPY_AGENTIC_WORKFLOW = DSPyAgenticWorkflow()
+    return _DSPY_AGENTIC_WORKFLOW
+
+
+def get_agentic_workflow() -> Any:
+    """Return the production LangGraph-controlled drug coverage workflow."""
+
     global _AGENTIC_WORKFLOW
     if _AGENTIC_WORKFLOW is None:
-        _AGENTIC_WORKFLOW = DSPyAgenticWorkflow()
+        from app.drug_agent.graph.builder import DrugCoverageGraphWorkflow
+
+        _AGENTIC_WORKFLOW = DrugCoverageGraphWorkflow(
+            inner_workflow=get_dspy_agentic_workflow(),
+        )
     return _AGENTIC_WORKFLOW
 
 

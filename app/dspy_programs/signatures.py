@@ -13,6 +13,8 @@ import dspy
 
 
 class IntentClassificationSignature(dspy.Signature):
+    """DSPy contract used by `IntentProgram.forward` at the start of each turn."""
+
     user_message: str = dspy.InputField(desc="Current user message.")
     session_context: str = dspy.InputField(desc="JSON session, memory, and retrieved context.")
     intent: Literal[
@@ -31,6 +33,8 @@ class IntentClassificationSignature(dspy.Signature):
 
 
 class ContextBuilderSignature(dspy.Signature):
+    """DSPy contract used only when optional context compression is enabled."""
+
     user_message: str = dspy.InputField(desc="Current user message.")
     session_context: str = dspy.InputField(desc="JSON session state.")
     conversation_memory: str = dspy.InputField(desc="Recent conversation memory JSON.")
@@ -40,6 +44,8 @@ class ContextBuilderSignature(dspy.Signature):
 
 
 class ToolSelectionSignature(dspy.Signature):
+    """DSPy contract used by the tool planner on each MCP planning round."""
+
     intent: str = dspy.InputField(desc="Current intent label.")
     context_json: str = dspy.InputField(
         desc="JSON with user message, session context, memory, retrieved context, and prior tool results."
@@ -68,6 +74,8 @@ class ToolSelectionSignature(dspy.Signature):
 
 
 class ToolExecutionPlanningSignature(dspy.Signature):
+    """DSPy contract used to refine tool dependencies when execution planning is enabled."""
+
     tool_plan_json: str = dspy.InputField(desc="Proposed MCP tool call plan JSON.")
     tool_results_json: str = dspy.InputField(desc="Prior MCP results available for dependency resolution JSON.")
     executable_plan_json: str = dspy.OutputField(
@@ -76,6 +84,8 @@ class ToolExecutionPlanningSignature(dspy.Signature):
 
 
 class ResponseGenerationSignature(dspy.Signature):
+    """DSPy contract used after tool execution to produce the grounded response."""
+
     user_message: str = dspy.InputField(desc="Current user message.")
     context_json: str = dspy.InputField(desc="Compressed context JSON.")
     tool_results_json: str = dspy.InputField(desc="Approved MCP tool outputs JSON.")

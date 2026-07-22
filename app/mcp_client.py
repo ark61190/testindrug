@@ -88,14 +88,25 @@ class MCPClient:
         MCPParseError  : response body could not be decoded
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        use_kong: bool | None = None,
+        kong_api_key: str | None = None,
+        kong_api_key_header: str | None = None,
+    ) -> None:
         settings = get_settings()
 
-        self._base_url     = settings.tool_base_url.rstrip("/")
+        self._base_url     = (base_url or settings.tool_base_url).rstrip("/")
         self._timeout      = settings.mcp_request_timeout
-        self._use_kong     = settings.use_kong
-        self._kong_api_key = settings.kong_api_key
-        self._kong_api_key_header = settings.kong_api_key_header
+        self._use_kong     = settings.use_kong if use_kong is None else use_kong
+        self._kong_api_key = settings.kong_api_key if kong_api_key is None else kong_api_key
+        self._kong_api_key_header = (
+            settings.kong_api_key_header
+            if kong_api_key_header is None
+            else kong_api_key_header
+        )
 
         self._session = self._build_session(settings.mcp_max_retries)
         self._tool_defs: list[dict[str, Any]] = []

@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.framework.mcp import ToolRegistry
 from app.llm.bedrock import configure_dspy
-from app.routers import chat, health, structured_chat, tools
+from app.routers import health, tools
 
 load_dotenv()
 
@@ -52,8 +52,6 @@ def create_app() -> FastAPI:
     )
     app.include_router(health.router)
     app.include_router(tools.router)
-    app.include_router(chat.router)
-    app.include_router(structured_chat.router)
     return app
 
 

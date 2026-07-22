@@ -8,7 +8,7 @@ The current application is a FastAPI formulary chat sub-agent that uses AWS Bedr
 
 The safest migration path is incremental: keep the working formulary flow intact, then add platform boundaries around it. The first production-grade boundary should be a central agent orchestrator that owns session state, tracing, memory access, DSPy reasoning, MCP execution, and response shaping. UI and API layers should call that orchestrator only. Tool calls should go through a capability registry, and direct tool invocation endpoints should be gated or removed from public surfaces.
 
-This app is intended to operate as a sub-agent under a larger orchestrator chatbot. The recommended sub-agent contract is a small, stable API that accepts a user message plus a session/context envelope and returns a structured agent turn with answer, citations, tool trace, memory updates, and next-action hints.
+This app is intended to operate as a sub-agent under a larger orchestrator chatbot. The recommended sub-agent contract is the FastMCP `run_drug_coverage_subagent` tool, which accepts a user message plus a session/context envelope and returns a structured agent turn with answer, tool trace, memory updates, and next-action hints.
 
 ## Current Architecture
 
@@ -16,7 +16,7 @@ This app is intended to operate as a sub-agent under a larger orchestrator chatb
 
 - `app/main.py` is the canonical FastAPI application factory.
 - `service.py` is the FastAPI CLI entrypoint; start locally with `fastapi dev service.py`.
-- `app/routers/chat.py` defines the UI chat router with its in-memory `_sessions` and `_history`.
+- The plain UI chat router has been removed from the production app. Parent orchestrators should call the FastMCP tool surface.
 - `app/routers/health.py` defines a health router.
 - Tests import `app.main.create_app`.
 
@@ -24,9 +24,8 @@ This app is intended to operate as a sub-agent under a larger orchestrator chatb
 
 ```mermaid
 flowchart TD
-    UI["chat_ui/index.html"] --> API["FastAPI chat endpoint"]
-    API --> Session["In-memory session dict"]
-    Session --> Agent["AgentOrchestrator"]
+    Orchestrator["Parent orchestrator"] --> MCPTool["FastMCP run_drug_coverage_subagent"]
+    MCPTool --> Agent["AgentOrchestrator"]
     Agent --> Memory["Memory store"]
     Agent --> RAG["Knowledge retriever"]
     Agent --> Trace["Trace context"]
@@ -41,15 +40,15 @@ flowchart TD
     Registry --> DSPyPlanner
     Exec -->|no| DSPyAnswer["DSPy ResponseSynthesizer"]
     DSPyPlanner --> DSPyAnswer
-    DSPyAnswer --> API
-    API --> UI
+    DSPyAnswer --> MCPTool
+    MCPTool --> Orchestrator
 ```
 
 ### Current Layers
 
-- UI: `chat_ui/index.html`, plain static JavaScript and CSS for local testing only.
-- API/session: `app/main.py`, `service.py` compatibility shim, `app/routers/chat.py`,
-  and reusable state helpers in `app/framework/session_state.py`.
+- Parent orchestrator tool: `app/drug_agent/fastmcp_server.py` and `mcp_service.py`.
+- API/session: `app/main.py`, `service.py` compatibility shim, operational health/tool
+  metadata routes, and reusable state helpers in `app/framework/session_state.py`.
 - Orchestration: `app/agent/orchestrator.py` and `app/agent/agentic_workflow.py`.
 - Framework: `app/framework/*` for reusable contracts, JSON helpers, MCP boundary,
   and session-state translation.
@@ -62,16 +61,13 @@ flowchart TD
 
 ## Existing Flow Details
 
-1. The chat UI or parent orchestrator may create a plain session with
-   `GET /prime-drug-rest-api/druglookup/chat/start`.
-2. The user sends `{message, session_context}` to `POST /prime-drug-rest-api/druglookup/chat`.
-3. The API restores or creates an in-memory session keyed by `X-Session-Id`.
-4. The API builds a compact state envelope and calls `AgentOrchestrator.handle_turn()`.
-5. The orchestrator loads memory, retrieves knowledge context, and invokes `DSPyAgenticWorkflow`.
-6. DSPy classifies intent, builds context, selects MCP capabilities from enriched tool metadata, and prepares executable tool calls.
-7. `ToolRegistry.invoke_many()` executes approved MCP calls and returns result envelopes.
-8. DSPy receives prior tool results for additional planning rounds, then `ResponseSynthesizer` generates the final grounded answer and response metadata.
-9. The API persists the updated session context and returns reply, options, state, context, tool summaries, and errors.
+1. The parent orchestrator calls the FastMCP `run_drug_coverage_subagent` tool.
+2. The tool accepts `{session_id, user_message, plan_name, benefit_year, mcp_server_url}`.
+3. The subagent loads its internal `session_context` by `session_id`, builds a compact state envelope, and invokes the LangGraph workflow.
+4. The graph resolves plan name through Java MCP, applies deterministic policy gates, and delegates bounded reasoning to DSPy.
+5. `ToolRegistry.invoke_many()` executes approved MCP calls and returns result envelopes.
+6. DSPy receives prior tool results for additional planning rounds, then `ResponseSynthesizer` generates the final grounded answer and response metadata.
+7. The FastMCP tool returns a structured subagent response to the parent orchestrator.
 
 ## Strengths
 
@@ -80,7 +76,7 @@ flowchart TD
 - Bedrock access is centralized enough that DSPy traffic goes through one adapter.
 - DSPy programs cover intent classification, context building, tool planning, execution planning, and response synthesis.
 - The plan-type gate isolates some critical U65/O65 rules.
-- The UI already supports multi-step state, pharmacy selection, drug selection tables, and session echoing.
+- The response metadata supports multi-step state, pharmacy selection, drug selection options, and session echoing for the parent orchestrator.
 
 ## Weaknesses And Risks
 
@@ -127,7 +123,7 @@ flowchart TD
 ### 8. Missing Orchestration Layer
 
 - `AgentOrchestrator` now provides the sub-agent turn boundary.
-- The structured `/chat` endpoint can be used by a parent orchestrator chatbot.
+- The FastMCP `run_drug_coverage_subagent` tool is the parent-orchestrator contract.
 
 ### 9. Missing Memory/Context Management
 

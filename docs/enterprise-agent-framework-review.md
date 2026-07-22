@@ -4,9 +4,9 @@ Date: 2026-06-26
 
 Implementation update: the first migration slice has been applied. Reusable
 framework contracts/helpers now live under `app/framework`, formulary-specific
-context/result behavior lives under `app/domains/formulary`, the chat start
-endpoint is plain transport only, and the Java MCP reference no longer
-truncates selectable options.
+context/result behavior lives under `app/domains/formulary`, chat transport
+routes have been removed from the subagent, and the Java MCP reference no
+longer truncates selectable options.
 
 ## Executive Summary
 
@@ -41,8 +41,8 @@ No framework code should change for new domains.
 
 ```mermaid
 sequenceDiagram
-    participant User
-    participant API as FastAPI Router
+    participant Parent as Parent Orchestrator
+    participant Tool as FastMCP Tool
     participant Orchestrator as AgentOrchestrator
     participant Memory as MemoryStore
     participant RAG as KnowledgeRetriever
@@ -51,9 +51,8 @@ sequenceDiagram
     participant MCP as Java MCP Server
     participant Bedrock as AWS Bedrock
 
-    User->>API: POST chat message + session_context
-    API->>API: restore in-memory session
-    API->>Orchestrator: AgentTurnRequest
+    Parent->>Tool: run_drug_coverage_subagent(request)
+    Tool->>Orchestrator: AgentTurnRequest
     Orchestrator->>Memory: load session memory
     Orchestrator->>RAG: retrieve context
     Orchestrator->>DSPy: invoke(initial_state)
@@ -66,15 +65,14 @@ sequenceDiagram
     DSPy->>Bedrock: response generation
     DSPy-->>Orchestrator: final_state
     Orchestrator->>Memory: append assistant response
-    API->>API: persist session dict
-    API-->>User: reply, options, context, tool summary
+    Tool-->>Parent: reply, options, context, tool summary
 ```
 
 ### Current Module Map
 
 | Area | Current Files | Assessment |
 |---|---|---|
-| API shell | `app/main.py`, `service.py`, `app/routers/*` | Functional, but duplicate chat routes and in-memory session logic live in routers. |
+| API shell | `app/main.py`, `service.py`, `app/routers/*` | Operational FastAPI shell for health/tool metadata; parent-orchestrator calls go through FastMCP. |
 | Agent orchestration | `app/agent/orchestrator.py`, `app/agent/agentic_workflow.py`, `app/framework/*`, `app/domains/formulary/*` | Framework contracts/session helpers now live under `app/framework`; formulary-specific context/result behavior lives under `app/domains/formulary`. |
 | DSPy | `app/dspy_programs/signatures.py`, `modules.py` | Runtime signatures and modules are centralized; curated eval examples remain future work. |
 | Bedrock/LLM | baseline: `app/bedrock_client.py`, `app/dspy_bedrock.py`, `app/llm/*`; current: `app/llm/bedrock.py` | Baseline had duplicated abstraction layers; current code consolidates Bedrock invocation, DSPy configuration, model failover, and provider usage capture. Streaming and full provider-agnostic DSPy contracts remain future work. |
@@ -375,7 +373,7 @@ Files to merge/remove over time:
 | `app/observability/tracing.py` | `app/framework/observability.py` |
 | `app/agent/agentic_workflow.py` | `app/framework/runtime.py` + `app/domains/formulary.py` |
 | `app/routers/*`, `app/schemas.py` | `app/api.py` if the app remains small |
-| `chat_ui/index.html` | keep only as testing UI or move under `examples/` |
+| FastMCP subagent surface | `app/drug_agent/fastmcp_server.py` |
 
 Tradeoff:
 

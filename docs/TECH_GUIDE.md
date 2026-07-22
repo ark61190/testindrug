@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This guide explains how DSPy, LLMs, AWS Bedrock, MCP, Java REST APIs, and the plain chat UI fit together in the Drug Formulary Chat Agent.
+This guide explains how DSPy, LLMs, AWS Bedrock, MCP, Java REST APIs, and the FastMCP parent-orchestrator tool fit together in the Drug Formulary Chat Agent.
 
 ## DSPy
 
@@ -184,12 +184,12 @@ The LLM may format and explain results, but it must not invent:
 
 If MCP does not return a field, the response should say that the information was not returned.
 
-## Plain Chat UI
+## Parent-Orchestrator Tool
 
-The UI in `chat_ui/index.html` is intentionally simple and is not a behavior
-layer. It sends messages to FastAPI and displays agent output. Plan-type
-selection, clarification, tool selection, and response generation belong to
-DSPy, the agent runtime, and MCP capability metadata.
+The production integration point is the FastMCP `run_drug_coverage_subagent`
+tool. Local UI chat routing is not part of the production app surface. Plan
+resolution, clarification, tool selection, and response generation belong to
+LangGraph, DSPy, the agent runtime, and MCP capability metadata.
 
 ## Observability
 

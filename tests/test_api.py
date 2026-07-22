@@ -4,7 +4,6 @@ API-level tests using FastAPI TestClient.
 Mocks DSPy and the ToolRegistry so no real Bedrock or Java backend is needed.
 """
 
-import json
 import pytest
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
@@ -240,42 +239,13 @@ class TestToolsCallEndpoint:
 
 
 # ---------------------------------------------------------------------------
-# Chat endpoint
+# Session-state helpers
 # ---------------------------------------------------------------------------
 
-MOCK_WORKFLOW_RESULT = {
-    "question": "Is Adderall covered on my Blue Advantage plan?",
-    "session_context": {"serviceType": "U65", "drugId": "57844-0105-01"},
-    "intent": "coverage_check",
-    "intent_reasoning": "User asked about drug coverage for a specific drug.",
-    "selected_tool_calls": [
-        {"tool": "check_drug_coverage", "args": {"drugId": "57844-0105-01", "planCode": "EAKTQCCBR", "year": "2026", "serviceType": "U65"}}
-    ],
-    "tool_results": [
-        {
-            "tool": "check_drug_coverage",
-            "args": {"drugId": "57844-0105-01", "planCode": "EAKTQCCBR", "year": "2026", "serviceType": "U65"},
-            "result": {
-                "found": True,
-                "covered": True,
-                "coverageDisplay": "Covered – Tier 3 (Preferred Brand)",
-                "tierCode": "TIER_3",
-                "planPricing": {"postDeductable": {"available": True, "totalPatientCost": 45.00}},
-            },
-            "success": True,
-        }
-    ],
-    "tool_errors": [],
-    "answer": "Great news! Adderall is covered on your Blue Advantage plan at Tier 3 (Preferred Brand). Your estimated patient cost is $45.00.",
-    "suggested_next_steps": "Confirm your pharmacy, Review quantity limits",
-    "steps_executed": ["dspy_intent", "dspy_tool_planning", "mcp_tool_execution", "dspy_response"],
-    "error": None,
-}
 
-
-class TestChatEndpoint:
+class TestSessionStateHelpers:
     def test_chat_session_persists_last_response_options(self):
-        from app.routers.chat import _persist_state
+        from app.framework.session_state import persist_final_state
 
         session = {"serviceType": "U65"}
         final_state = {
@@ -298,7 +268,7 @@ class TestChatEndpoint:
             "ui_state": "SELECTION_REQUIRED",
         }
 
-        _persist_state(session, final_state)
+        persist_final_state(session, final_state)
 
         assert session["lastResponseOptions"][0]["metadata"]["pharmacyNpi"] == "1043320740"
         assert session["lastResponseOptions"][1]["metadata"]["pharmacyNpi"] == "1629409495"
@@ -326,76 +296,3 @@ class TestChatEndpoint:
         assert ctx["optionHistory"]["search_drugs"][0]["value"] == "57844-0110-01"
         assert ctx["optionHistory"]["find_pharmacy"][0]["value"] == "1043320740"
         assert ctx["optionHistory"]["get_plans"][0]["value"] == "EAKS0CCBR"
-
-    def test_chat_returns_structured_response(self, client):
-        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
-            mock_wf = MagicMock()
-            mock_wf.invoke.return_value = MOCK_WORKFLOW_RESULT
-            mock_get_workflow.return_value = mock_wf
-            resp = client.post("/chat", json={
-                "question": "Is Adderall covered on my Blue Advantage plan?",
-                "session_context": {"serviceType": "U65"},
-            })
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["intent"] == "coverage_check"
-        assert data["answer"] != ""
-        assert len(data["tools_called"]) == 1
-        assert data["tools_called"][0]["tool"] == "check_drug_coverage"
-        assert data["tools_called"][0]["success"] is True
-        assert "Confirm your pharmacy" in data["suggested_next_steps"]
-        assert "dspy_intent" in data["steps_executed"]
-
-    def test_chat_preserves_parent_plan_name_context(self, client):
-        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
-            mock_wf = MagicMock()
-            mock_wf.invoke.return_value = MOCK_WORKFLOW_RESULT
-            mock_get_workflow.return_value = mock_wf
-            resp = client.post(
-                "/chat",
-                json={
-                    "question": "Is Eliquis covered?",
-                    "session_context": {"planName": "Blue Advantage Complete", "year": "2026"},
-                },
-            )
-
-        assert resp.status_code == 200
-        initial_state = mock_wf.invoke.call_args.args[0]
-        assert initial_state["session_context"]["planName"] == "Blue Advantage Complete"
-
-    def test_chat_empty_question_rejected(self, client):
-        resp = client.post("/chat", json={"question": ""})
-        assert resp.status_code == 422
-
-    def test_chat_missing_question_rejected(self, client):
-        resp = client.post("/chat", json={})
-        assert resp.status_code == 422
-
-    def test_chat_workflow_error_returns_500(self, client):
-        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
-            mock_wf = MagicMock()
-            mock_wf.invoke.side_effect = Exception("Graph exploded")
-            mock_get_workflow.return_value = mock_wf
-            resp = client.post("/chat", json={"question": "Tell me about Lipitor"})
-        assert resp.status_code == 500
-
-    def test_chat_no_tools_path(self, client):
-        no_tool_result = {**MOCK_WORKFLOW_RESULT,
-                          "selected_tool_calls": [],
-                          "tool_results": [],
-                          "intent": "general_query",
-                          "answer": "I can help with drug formulary questions.",
-                          "steps_executed": ["dspy_intent", "dspy_tool_planning", "dspy_response"]}
-        with patch("app.agent.orchestrator.get_agentic_workflow") as mock_get_workflow:
-            mock_wf = MagicMock()
-            mock_wf.invoke.return_value = no_tool_result
-            mock_get_workflow.return_value = mock_wf
-            resp = client.post("/chat", json={"question": "What can you help me with?"})
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["intent"] == "general_query"
-        assert data["tools_called"] == []
-        # execute_tools node should NOT appear
-        assert "execute_tools" not in data["steps_executed"]
