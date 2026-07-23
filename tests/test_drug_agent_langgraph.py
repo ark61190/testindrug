@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.agent.agentic_workflow import DSPyAgenticWorkflow
 from app.domains.formulary.policy import FormularyDomainPolicy
 from app.drug_agent.api.entrypoint import response_from_final_state
 from app.drug_agent.graph.builder import DrugCoverageGraphWorkflow
@@ -74,6 +76,53 @@ class MismatchedCoverageWorkflow:
         }
 
 
+class EmptyToolPlanner:
+    def forward(self, intent: str, context_json: str, capabilities_json: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            tool_plan_json=json.dumps(
+                {"calls": [], "clarification": {"needed": False, "question": ""}, "done": False}
+            )
+        )
+
+
+class EmptyResponseSynthesizer:
+    def forward(
+        self,
+        user_message: str,
+        context_json: str,
+        tool_results_json: str,
+        citations_json: str,
+    ) -> SimpleNamespace:
+        return SimpleNamespace(answer="", response_metadata_json="{}")
+
+
+class StaticIntentParser:
+    def forward(self, user_message: str, session_context: str) -> SimpleNamespace:
+        return SimpleNamespace(intent="coverage_analysis", confidence=0.99, rationale="test")
+
+
+def _u65_context(
+    *,
+    drug_id: str,
+    drug_name: str,
+    pharmacy_npi: str | None = None,
+) -> dict:
+    context = {
+        "serviceType": "U65",
+        "planCode": "EAKTQCCBR",
+        "planDescription": "Blue Standardized Bronze",
+        "year": "2026",
+        "drugId": drug_id,
+        "drugName": drug_name,
+        "drugDescription": drug_name,
+    }
+    if pharmacy_npi:
+        context["pharmacyNpi"] = pharmacy_npi
+        context["pharmacyName"] = "COSTCO PHARMACY"
+        context["pharmacyUserConfirmed"] = True
+    return context
+
+
 def test_langgraph_resolves_plan_name_once_before_inner_workflow():
     registry = MockFormularyRegistry()
     inner = FakeInnerWorkflow("Eliquis can be checked on the resolved U65 plan.")
@@ -103,6 +152,375 @@ def test_langgraph_resolves_plan_name_once_before_inner_workflow():
     assert inner_context["planCode"] == "EAKTQCCBR"
     assert inner_context["planUserConfirmed"] is True
     assert [call["tool"] for call in final_state["selected_tool_calls"]][:1] == ["get_plans"]
+
+
+def test_u65_step_therapy_selection_then_price_requires_real_pharmacy():
+    registry = MockFormularyRegistry()
+    inner = DSPyAgenticWorkflow(
+        registry=registry,
+        intent_parser=StaticIntentParser(),
+        tool_planner=EmptyToolPlanner(),
+        response_synthesizer=EmptyResponseSynthesizer(),
+        max_tool_rounds=4,
+    )
+    workflow = DrugCoverageGraphWorkflow(inner_workflow=inner, registry=registry)
+
+    first = workflow.invoke(
+        {
+            "session_id": "lipitor-step-price",
+            "question": "is step therapy required for lipitor?",
+            "plan_name": "Blue Standardized Bronze",
+            "benefit_year": 2026,
+            "session_context": {},
+        }
+    )
+
+    assert [call["tool"] for call in first["selected_tool_calls"]] == ["get_plans", "search_drugs"]
+    assert first["selected_tool_calls"][1]["args"] == {"name": "lipitor", "serviceType": "U65"}
+    assert all(call["tool"] != "find_pharmacy" for call in first["selected_tool_calls"])
+    assert all(call["tool"] != "check_drug_coverage" for call in first["selected_tool_calls"])
+    first_response = response_from_final_state(first, trace_id="lipitor-step-price")
+    assert first_response.status == "needs_input"
+    assert first_response.clarification_field == "drug_id"
+
+    second = workflow.invoke(
+        {
+            "session_id": "lipitor-step-price",
+            "question": "the 10 mg tablet",
+            "plan_name": "Blue Standardized Bronze",
+            "benefit_year": 2026,
+            "session_context": first["session_context"],
+        }
+    )
+
+    assert second["intent"] == "step_therapy"
+    assert second["selected_tool_calls"] == [
+        {
+            "tool": "check_drug_coverage",
+            "args": {
+                "drugId": "00071-0155-23",
+                "planCode": "EAKTQCCBR",
+                "year": "2026",
+                "serviceType": "U65",
+                "pharmacyNpi": "0000000000",
+            },
+        }
+    ]
+    second_response = response_from_final_state(second, trace_id="lipitor-step-price")
+    assert second_response.answer.startswith(
+        "Lipitor Oral Tablet 10 MG: step therapy is not required"
+    )
+    assert "Tier:" not in second_response.answer
+
+    third = workflow.invoke(
+        {
+            "session_id": "lipitor-step-price",
+            "question": "what is the price?",
+            "plan_name": "Blue Standardized Bronze",
+            "benefit_year": 2026,
+            "session_context": second["session_context"],
+        }
+    )
+
+    assert third["intent"] == "pricing"
+    assert third["selected_tool_calls"] == []
+    assert "pharmacyNpi" not in third["session_context"]
+    assert "coverageDefaultPharmacyNpi" not in third["session_context"]
+    third_response = response_from_final_state(third, trace_id="lipitor-step-price")
+    assert third_response.status == "needs_input"
+    assert third_response.clarification_field == "zipcode"
+
+    fourth = workflow.invoke(
+        {
+            "session_id": "lipitor-step-price",
+            "question": "35244",
+            "plan_name": "Blue Standardized Bronze",
+            "benefit_year": 2026,
+            "session_context": third["session_context"],
+        }
+    )
+
+    assert fourth["intent"] == "pricing"
+    assert fourth["selected_tool_calls"] == [
+        {"tool": "find_pharmacy", "args": {"zipCode": "35244", "radius": 5}}
+    ]
+    fourth_response = response_from_final_state(fourth, trace_id="lipitor-step-price")
+    assert fourth_response.status == "needs_input"
+    assert fourth_response.clarification_field == "pharmacy_npi"
+
+    fifth = workflow.invoke(
+        {
+            "session_id": "lipitor-step-price",
+            "question": "use the first one",
+            "plan_name": "Blue Standardized Bronze",
+            "benefit_year": 2026,
+            "session_context": fourth["session_context"],
+        }
+    )
+
+    assert fifth["intent"] == "pricing"
+    assert fifth["selected_tool_calls"] == [
+        {
+            "tool": "check_drug_coverage",
+            "args": {
+                "drugId": "00071-0155-23",
+                "planCode": "EAKTQCCBR",
+                "year": "2026",
+                "serviceType": "U65",
+                "pharmacyNpi": "1306704382",
+            },
+        }
+    ]
+    fifth_response = response_from_final_state(fifth, trace_id="lipitor-step-price")
+    assert fifth_response.status == "ok"
+    assert "Estimated post-deductible patient cost: $6.10" in fifth_response.answer
+
+
+def test_at_least_25_user_examples_follow_expected_next_step():
+    examples = [
+        {
+            "message": "Is Eliquis covered?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "coverage",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "Is Metformin covered?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "Is Metformin covered, and what tier is it?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "What tier is Eliquis?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "tier",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "Does Ozempic require prior authorization?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "prior_authorization",
+            "status": "ok",
+        },
+        {
+            "message": "Is there any step therapy requirement for Lipitor?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "step_therapy",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "Does my plan have a quantity limit for Ozempic?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "quantity_limit",
+            "status": "ok",
+        },
+        {
+            "message": "How much will I pay for Ozempic?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "pricing",
+            "status": "needs_input",
+            "field": "zipcode",
+        },
+        {
+            "message": "How much is metformin at CVS in 35244?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "find_pharmacy"],
+            "intent": "pricing",
+            "status": "needs_input",
+            "field": "pharmacy_npi",
+        },
+        {
+            "message": "Check the price of Eliquis at Walgreens near me.",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "pricing",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "Compare Lipitor 10 mg prices at CVS and Walgreens in 35244",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "find_pharmacy", "find_pharmacy"],
+            "intent": "pricing",
+            "status": "needs_input",
+            "field": "pharmacy_npi",
+        },
+        {
+            "message": "Compare the price of Jardiance at CVS and Walgreens.",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "pricing",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "Is Jardiance 10 mg covered?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "What about Jardiance 25 mg?",
+            "context": _u65_context(drug_id="00597-0152-30", drug_name="JARDIANCE"),
+            "tools": ["search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "I meant Eliquis 5 mg, not 2.5 mg.",
+            "context": _u65_context(drug_id="00003-0894-21", drug_name="ELIQUIS"),
+            "tools": ["search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "Check Metformin also.",
+            "context": _u65_context(drug_id="00003-0893-21", drug_name="ELIQUIS", pharmacy_npi="1043320740"),
+            "tools": ["search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "How much will it cost at the pharmacy I selected earlier?",
+            "context": _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"),
+            "tools": ["check_drug_coverage"],
+            "intent": "pricing",
+            "status": "ok",
+        },
+        {
+            "message": "check it at a different pharmacy",
+            "context": _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"),
+            "tools": [],
+            "intent": "coverage",
+            "status": "needs_input",
+            "field": "zipcode",
+        },
+        {
+            "message": "check it at a different pharmacy near 35244",
+            "context": _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"),
+            "tools": ["find_pharmacy"],
+            "intent": "coverage",
+            "status": "needs_input",
+            "field": "pharmacy_npi",
+        },
+        {
+            "message": "check Adderall at Walgreens 35244 instead",
+            "context": _u65_context(drug_id="00003-0893-21", drug_name="ELIQUIS", pharmacy_npi="1043320740"),
+            "tools": ["search_drugs", "find_pharmacy"],
+            "intent": "coverage",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "Is Eliquis 5 mg covered?",
+            "plan_name": "Blue Advantage Complete",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "How much is Eliquis?",
+            "plan_name": "Blue Advantage Complete",
+            "tools": ["get_plans"],
+            "intent": "pricing",
+            "status": "unsupported",
+        },
+        {
+            "message": "What tier is Eliquis?",
+            "plan_name": "Blue Advantage Complete",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "tier",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+        {
+            "message": "What does prior authorization mean?",
+            "tools": [],
+            "intent": "explain_term",
+            "status": "ok",
+        },
+        {
+            "message": "Does Lipitor 10 mg need prior auth at Walgreens in 35244?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "check_drug_coverage"],
+            "intent": "prior_authorization",
+            "status": "ok",
+        },
+        {
+            "message": "Which nearby pharmacy has the lowest price for Metformin?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs"],
+            "intent": "pricing",
+            "status": "needs_input",
+            "field": "zipcode",
+        },
+        {
+            "message": "Are Lipitor 10 mg and Metformin 500 mg covered?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "search_drugs", "check_drug_coverage", "check_drug_coverage"],
+            "intent": "coverage",
+            "status": "ok",
+        },
+        {
+            "message": "Are Lipitor and Metformin covered?",
+            "plan_name": "Blue Standardized Bronze",
+            "tools": ["get_plans", "search_drugs", "search_drugs"],
+            "intent": "coverage",
+            "status": "needs_input",
+            "field": "drug_id",
+        },
+    ]
+
+    assert len(examples) >= 25
+    for index, example in enumerate(examples, start=1):
+        registry = MockFormularyRegistry()
+        inner = DSPyAgenticWorkflow(
+            registry=registry,
+            intent_parser=StaticIntentParser(),
+            tool_planner=EmptyToolPlanner(),
+            response_synthesizer=EmptyResponseSynthesizer(),
+            max_tool_rounds=4,
+        )
+        workflow = DrugCoverageGraphWorkflow(inner_workflow=inner, registry=registry)
+        final_state = workflow.invoke(
+            {
+                "session_id": f"example-audit-{index}",
+                "question": example["message"],
+                "plan_name": example.get("plan_name"),
+                "benefit_year": 2026,
+                "session_context": dict(example.get("context") or {}),
+            }
+        )
+        response = response_from_final_state(final_state, trace_id=f"example-audit-{index}")
+
+        assert [call["tool"] for call in final_state["selected_tool_calls"]] == example["tools"], example["message"]
+        assert final_state["intent"] == example["intent"], example["message"]
+        assert response.status == example["status"], example["message"]
+        if example.get("field"):
+            assert response.clarification_field == example["field"], example["message"]
+        assert all(
+            "pharmacyNpi" not in (call.get("args") or {})
+            for call in final_state["selected_tool_calls"]
+            if str(final_state.get("service_type") or "").upper() == "O65"
+        ), example["message"]
 
 
 def test_o65_pricing_is_blocked_without_calling_inner_workflow():

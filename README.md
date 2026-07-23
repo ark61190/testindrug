@@ -6,7 +6,7 @@ This is not a clinical or medical advice chatbot. Responses are limited to formu
 
 ## What This Project Does
 
-The production integration point is a FastMCP tool named `drug_formulary_lookup` at `http://127.0.0.1:8000/prime-drug/mcp`. `run_drug_coverage_subagent` remains as a compatibility alias. The tool accepts a parent-orchestrator request, uses a LangGraph-controlled formulary workflow for deterministic state handling, delegates bounded reasoning to DSPy modules, executes tools against the Java-backed MCP server URL, and returns a grounded structured JSON response.
+The production integration point is a single FastMCP tool named `drug_formulary_lookup` at `http://127.0.0.1:8000/prime-drug/mcp`. The tool accepts a parent-orchestrator request, uses a LangGraph-controlled formulary workflow for deterministic state handling, delegates bounded reasoning to DSPy modules, executes tools against the Java-backed MCP server URL, and returns a grounded structured JSON response.
 
 The production architecture is documented in `docs/production-hybrid-architecture.md`.
 Detailed U65/O65 user flows with DSPy extraction, planning, tool calls, and
@@ -93,7 +93,7 @@ DSPy owns natural-language reasoning and generation. The project includes module
 - `ToolExecutionPlanner`: optional deeper DSPy pass for dependency resolution when enabled.
 - `ResponseSynthesizer`: generates grounded human-readable and structured responses.
 
-DSPy programs live in `app/dspy_programs/`. The production chat path is wrapped by `app/drug_agent/graph/builder.py`, which handles session state, plan-name resolution, invalidation, policy gates, checkpointing, and result validation before and after DSPy/MCP execution.
+DSPy programs live in `app/dspy_programs/`. The production chat path is wrapped by `app/drug_agent/graph/builder.py`, which handles session state, plan-name resolution, invalidation, policy gates, and result validation before and after DSPy/MCP execution. Runtime session memory is owned by the subagent `session_context` store keyed by `session_id`.
 
 ## FastMCP Tool
 

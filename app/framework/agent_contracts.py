@@ -64,6 +64,7 @@ class AgentDomainPolicy(Protocol):
     def response_options_from_tool_results(
         self,
         results: list[dict[str, Any]],
+        session_context: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         ...
 

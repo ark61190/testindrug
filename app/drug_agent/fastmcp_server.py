@@ -65,38 +65,5 @@ async def drug_formulary_lookup(
     )
 
 
-@mcp.tool(
-    name="run_drug_coverage_subagent",
-    description=(
-        "Compatibility alias for drug_formulary_lookup. It has the same compact "
-        "contract and keeps session_context private inside the subagent."
-    ),
-)
-async def run_drug_coverage_subagent(
-    session_id: str,
-    user_message: str,
-    plan_name: str,
-    benefit_year: int,
-    user_id: str | None = None,
-    mcp_server_url: str | None = None,
-) -> dict[str, Any]:
-    """
-    Parent-orchestrator tool contract.
-
-    `mcp_server_url` should be the Java MCP base URL, for example
-    `http://host:8080/prime-drug-rest-api/mcp`. If omitted, the subagent uses
-    the configured `MCP_BASE_URL`/Kong settings.
-    """
-
-    return await _run_subagent(
-        session_id=session_id,
-        user_message=user_message,
-        plan_name=plan_name,
-        benefit_year=benefit_year,
-        user_id=user_id,
-        mcp_server_url=mcp_server_url,
-    )
-
-
 if __name__ == "__main__":
     mcp.run(transport="streamable-http")

@@ -40,6 +40,218 @@ def test_formulary_policy_merges_option_history_by_source_tool():
     assert ctx["optionHistory"]["get_plans"][0]["value"] == "EAKS0CCBR"
 
 
+def test_formulary_policy_blocks_unselected_ambiguous_drug_coverage_and_pharmacy():
+    policy = FormularyDomainPolicy()
+    session_context = policy.prepare_turn_context(
+        message="Is adderal covered under my insurance?",
+        session_context={
+            "serviceType": "U65",
+            "year": "2026",
+            "planCode": "EAKS0CCBR",
+        },
+    )
+    search_result = {
+        "tool": "search_drugs",
+        "success": True,
+        "args": {"name": "adderal", "serviceType": "U65"},
+        "result": {
+            "found": True,
+            "query": "adderal",
+            "serviceType": "U65",
+            "drugs": [
+                {
+                    "drugId": "57844-0110-01",
+                    "drugName": "ADDERALL",
+                    "drugDescription": "Adderall Oral Tablet 10 MG",
+                },
+                {
+                    "drugId": "57844-0120-01",
+                    "drugName": "ADDERALL",
+                    "drugDescription": "Adderall Oral Tablet 20 MG",
+                },
+            ],
+            "agent": {"selectionRequired": True, "contextUpdates": {}, "responseOptions": []},
+        },
+    }
+    options = [
+        {
+            "label": "Adderall Oral Tablet 10 MG",
+            "value": "57844-0110-01",
+            "sourceTool": "search_drugs",
+            "metadata": {"drugId": "57844-0110-01"},
+        },
+        {
+            "label": "Adderall Oral Tablet 20 MG",
+            "value": "57844-0120-01",
+            "sourceTool": "search_drugs",
+            "metadata": {"drugId": "57844-0120-01"},
+        },
+    ]
+    policy.merge_response_options(session_context, options)
+
+    adjusted = policy.adjust_tool_calls(
+        [
+            {"tool": "find_pharmacy", "args": {}},
+            {
+                "tool": "check_drug_coverage",
+                "args": {
+                    "drugId": "57844-0110-01",
+                    "planCode": "EAKS0CCBR",
+                    "year": "2026",
+                    "serviceType": "U65",
+                    "pharmacyNpi": "0000000000",
+                },
+            },
+        ],
+        session_context=session_context,
+        tool_results=[search_result],
+    )
+
+    assert session_context["pendingDrugName"] == "adderal"
+    assert "drugId" not in session_context
+    assert all(call["tool"] not in {"find_pharmacy", "check_drug_coverage"} for call in adjusted)
+
+
+def test_formulary_policy_confirms_selected_drug_option_before_coverage():
+    policy = FormularyDomainPolicy()
+    session_context = {
+        "serviceType": "U65",
+        "year": "2026",
+        "planCode": "EAKS0CCBR",
+        "pendingDrugName": "adderal",
+        "pendingDrugNames": ["adderal"],
+        "pharmacyNpi": "0000000000",
+        "coverageDefaultPharmacyNpi": True,
+        "lastResponseOptions": [
+            {
+                "label": "Adderall Oral Tablet 10 MG",
+                "value": "57844-0110-01",
+                "sourceTool": "search_drugs",
+                "metadata": {
+                    "drugId": "57844-0110-01",
+                    "drugName": "ADDERALL",
+                    "drugDescription": "Adderall Oral Tablet 10 MG",
+                },
+            },
+            {
+                "label": "Adderall Oral Tablet 20 MG",
+                "value": "57844-0120-01",
+                "sourceTool": "search_drugs",
+                "metadata": {
+                    "drugId": "57844-0120-01",
+                    "drugName": "ADDERALL",
+                    "drugDescription": "Adderall Oral Tablet 20 MG",
+                },
+            },
+        ],
+    }
+
+    selected = policy.prepare_turn_context(
+        message="the 10 mg tablet",
+        session_context=session_context,
+    )
+    adjusted = policy.adjust_tool_calls([], session_context=selected, tool_results=[])
+
+    assert selected["drugId"] == "57844-0110-01"
+    assert selected["drugDescription"] == "Adderall Oral Tablet 10 MG"
+    assert adjusted == [
+        {
+            "tool": "check_drug_coverage",
+            "args": {
+                "drugId": "57844-0110-01",
+                "planCode": "EAKS0CCBR",
+                "year": "2026",
+                "serviceType": "U65",
+                "pharmacyNpi": "0000000000",
+            },
+        }
+    ]
+
+
+def test_formulary_policy_requires_real_pharmacy_after_step_therapy_before_price():
+    policy = FormularyDomainPolicy()
+    step_context = {
+        "serviceType": "U65",
+        "year": "2026",
+        "planCode": "EAKS0CCBR",
+        "drugId": "00169-4132-12",
+        "drugName": "OZEMPIC",
+        "requestIntent": "step_therapy",
+        "pharmacyNpi": "0000000000",
+        "coverageDefaultPharmacyNpi": True,
+    }
+
+    price_context = policy.prepare_turn_context(
+        message="now check the price for that drug",
+        session_context=step_context,
+    )
+    blocked = policy.adjust_tool_calls(
+        [
+            {
+                "tool": "check_drug_coverage",
+                "args": {
+                    "drugId": "00169-4132-12",
+                    "planCode": "EAKS0CCBR",
+                    "year": "2026",
+                    "serviceType": "U65",
+                    "pharmacyNpi": "0000000000",
+                },
+            }
+        ],
+        session_context=price_context,
+        tool_results=[],
+    )
+
+    assert price_context["requestIntent"] == "pricing"
+    assert "pharmacyNpi" not in price_context
+    assert blocked == []
+
+    zip_context = policy.prepare_turn_context(
+        message="35244",
+        session_context=price_context,
+    )
+    find_calls = policy.adjust_tool_calls([], session_context=zip_context, tool_results=[])
+    assert find_calls == [
+        {"tool": "find_pharmacy", "args": {"zipCode": "35244", "radius": 5}}
+    ]
+
+    pharmacy_context = {
+        **zip_context,
+        "lastResponseOptions": [
+            {
+                "label": "RIVERCHASE PHARMACY - 3075 JOHN HAWKINS PKWY",
+                "value": "1306704382",
+                "sourceTool": "find_pharmacy",
+                "metadata": {
+                    "pharmacyNpi": "1306704382",
+                    "name": "RIVERCHASE PHARMACY",
+                    "zip": "35244",
+                },
+            }
+        ],
+    }
+    selected_pharmacy = policy.prepare_turn_context(
+        message="use the first one",
+        session_context=pharmacy_context,
+    )
+    coverage_calls = policy.adjust_tool_calls([], session_context=selected_pharmacy, tool_results=[])
+
+    assert selected_pharmacy["pharmacyNpi"] == "1306704382"
+    assert selected_pharmacy["pharmacyUserConfirmed"] is True
+    assert coverage_calls == [
+        {
+            "tool": "check_drug_coverage",
+            "args": {
+                "drugId": "00169-4132-12",
+                "planCode": "EAKS0CCBR",
+                "year": "2026",
+                "serviceType": "U65",
+                "pharmacyNpi": "1306704382",
+            },
+        }
+    ]
+
+
 def test_formulary_policy_resets_new_drug_different_pharmacy_context():
     policy = FormularyDomainPolicy()
     ctx = {

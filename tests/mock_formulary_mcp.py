@@ -201,6 +201,24 @@ DRUG_SEARCH_RESULTS = {
             "groupName": "METFORMIN HCL",
         }
     ],
+    "jardiance": [
+        {
+            "drugId": "00597-0152-30",
+            "drugName": "JARDIANCE",
+            "drugDescription": "Jardiance Oral Tablet 10 MG",
+            "doseForm": "Tablet",
+            "isGeneric": False,
+            "groupName": "JARDIANCE",
+        },
+        {
+            "drugId": "00597-0153-30",
+            "drugName": "JARDIANCE",
+            "drugDescription": "Jardiance Oral Tablet 25 MG",
+            "doseForm": "Tablet",
+            "isGeneric": False,
+            "groupName": "JARDIANCE",
+        },
+    ],
     "ozempic": [
         {
             "drugId": "00169-4132-12",
@@ -350,6 +368,21 @@ COVERAGE_PROFILES = {
         "tierDescription": "TIER_1:Preferred Generic",
         "pricing": {"default": 1.25},
         "quantityLimitDetail": "",
+    },
+    "00597-0152-30": {
+        "coverageDisplay": "Covered - Tier 3 (Preferred Brand)",
+        "tierCode": "TIER_3:Preferred Brand",
+        "tierDescription": "TIER_3:Preferred Brand",
+        "pricing": {"default": 22.10},
+        "quantityLimitDetail": "",
+    },
+    "00597-0153-30": {
+        "coverageDisplay": "Covered - Tier 3 (Preferred Brand)",
+        "tierCode": "TIER_3:Preferred Brand",
+        "tierDescription": "TIER_3:Preferred Brand",
+        "pricing": {"default": 24.40},
+        "quantityLimitDetail": "",
+        "priorAuthorizationRequired": True,
     },
     "00169-4132-12": {
         "coverageDisplay": "Covered - Tier 3 (Preferred Brand) - Prior Authorization Required",

@@ -341,7 +341,8 @@ class DSPyAgenticWorkflow:
         response_options = list_of_dicts(metadata.get("response_options"))
         if not response_options:
             response_options = self.domain_policy.response_options_from_tool_results(
-                turn.tool_results
+                turn.tool_results,
+                turn.session_context,
             )
 
         return ResponseDraft(
@@ -365,6 +366,15 @@ class DSPyAgenticWorkflow:
         turn.session_context.update(
             dict_or_empty(response.metadata.get("session_context_updates"))
         )
+
+        tool_response_options = self.domain_policy.response_options_from_tool_results(
+            turn.tool_results
+        )
+        if tool_response_options:
+            self.domain_policy.merge_response_options(
+                turn.session_context,
+                tool_response_options,
+            )
 
         if response.response_options:
             turn.session_context["lastResponseOptions"] = response.response_options

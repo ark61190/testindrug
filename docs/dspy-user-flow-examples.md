@@ -10,6 +10,7 @@ The important boundary is:
 - The parent sends the current message, `session_id`, plan name, benefit year,
   and optional Java MCP server URL.
 - The subagent owns `session_context` internally by `session_id`.
+- `drug_formulary_lookup` is the only FastMCP tool exposed for this subagent.
 - Java MCP remains authoritative for `serviceType`, `planCode`, `drugId`,
   `pharmacyNpi`, coverage, tier, restrictions, and pricing.
 
@@ -465,6 +466,9 @@ drugs, restriction-only questions, and mid-session plan change.
 | `How much will it cost at the pharmacy I selected earlier?` | `pricing` follow-up | uses stored confirmed drug/plan/pharmacy by `session_id` | Coverage/pricing call with stored NPI | Pricing answer; no session context exposed to parent. |
 | `What does prior authorization mean?` | `explain_term` | definition-only, no drug required | No plan, drug, pharmacy, or coverage tools | Plain formulary explanation, not a coverage lookup. |
 | `My plan changed. Can you check Jardiance coverage under my new Gold plan?` | `coverage` correction | drug `jardiance`, pending plan `gold plan` | Clear stale plan/drug/coverage IDs; `get_plans` resolves the new plan | Coverage after new plan and drug are confirmed. |
+| `Is adderal covered under my insurance?` | `coverage` | drug `adderal`, no dose | `get_plans` -> `search_drugs`; stop if Java returns multiple strengths/forms | Ask the user to select the exact Adderall strength/form; do not call pharmacy or coverage using an unselected option. |
+| `now check the price for that drug` after a step-therapy answer | `pricing` follow-up | stored drug/plan, fallback NPI cleared | Ask ZIP/pharmacy before pricing | The fallback NPI from the prior restriction check is not reused for pricing. |
+| `use the first one` after pharmacy options | `pricing` clarification | selected `pharmacyNpi` resolved from internal `optionHistory` | `check_drug_coverage` with confirmed pharmacy NPI | Price response is based on the selected pharmacy. |
 
 The optimized behavior is intentionally hybrid. DSPy interprets the user's
 natural language and proposes tools. Python enforces the fast deterministic

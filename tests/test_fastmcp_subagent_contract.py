@@ -40,6 +40,18 @@ class FakeMCPClient:
         }
 
 
+class FakeMCPClientWithDisabledTools(FakeMCPClient):
+    def tool_definitions(self) -> list[dict]:
+        definitions = super().tool_definitions()
+        definitions.extend(
+            [
+                {"name": "resolve_location", "description": "Removed helper.", "inputSchema": {}},
+                {"name": "start_session", "description": "Removed helper.", "inputSchema": {}},
+            ]
+        )
+        return definitions
+
+
 class CapturingWorkflow:
     def __init__(self) -> None:
         self.inputs: list[dict] = []
@@ -81,6 +93,13 @@ def test_tool_registry_from_client_uses_scoped_mcp_client():
     ]
 
 
+def test_tool_registry_filters_removed_java_helper_tools():
+    registry = ToolRegistry.from_client(FakeMCPClientWithDisabledTools())
+    registry.bootstrap()
+
+    assert registry.names() == ["get_plans"]
+
+
 def test_chat_routes_are_not_registered():
     with patch("app.llm.bedrock.configure_dspy", return_value=MagicMock()):
         from app.main import create_app
@@ -94,17 +113,14 @@ def test_chat_routes_are_not_registered():
 
 
 def test_fastmcp_tool_does_not_accept_parent_session_context():
-    from app.drug_agent.fastmcp_server import (
-        drug_formulary_lookup,
-        run_drug_coverage_subagent,
-    )
+    from app.drug_agent import fastmcp_server
 
-    for tool_function in (drug_formulary_lookup, run_drug_coverage_subagent):
-        parameters = inspect.signature(tool_function).parameters
+    parameters = inspect.signature(fastmcp_server.drug_formulary_lookup).parameters
 
-        assert "conversation_context" not in parameters
-        assert "session_context" not in parameters
-        assert "session_id" in parameters
+    assert "conversation_context" not in parameters
+    assert "session_context" not in parameters
+    assert "session_id" in parameters
+    assert not hasattr(fastmcp_server, "run_drug_coverage_subagent")
 
 
 def test_fastmcp_server_uses_orchestrator_http_path():
@@ -126,7 +142,7 @@ def test_subagent_owns_session_context_by_session_id():
             "app.drug_agent.api.entrypoint.get_drug_coverage_graph_workflow",
             return_value=workflow,
         ):
-            asyncio.run(
+            first_response = asyncio.run(
                 handle_drug_coverage_request(
                     session_id="session-owned-context",
                     user_id="user-1",
@@ -135,7 +151,7 @@ def test_subagent_owns_session_context_by_session_id():
                     benefit_year=2026,
                 )
             )
-            asyncio.run(
+            second_response = asyncio.run(
                 handle_drug_coverage_request(
                     session_id="session-owned-context",
                     user_id="user-1",
@@ -152,3 +168,5 @@ def test_subagent_owns_session_context_by_session_id():
     assert second_context["pharmacyNpi"] == "saved-pharmacy-npi"
     assert second_context["_session_id"] == "session-owned-context"
     assert second_context["_user_id"] == "user-1"
+    assert "session_context" not in first_response.model_dump()
+    assert "session_context" not in second_response.model_dump()

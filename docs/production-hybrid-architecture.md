@@ -17,7 +17,7 @@ The main orchestrator remains the owner of routing into this subagent. In produc
 
 The Python function `handle_drug_coverage_request` remains the in-process implementation behind that tool. The subagent owns `session_context` internally and stores it by `session_id`; the parent orchestrator only needs to send the current message, plan name, benefit year, and Java MCP URL. The subagent accepts a plan name, not a pre-classified U65/O65 service type. `get_plans` is called once with `planName` and `year`; the Java MCP server at `mcp_server_url` determines whether the plan is U65 or O65 and returns `serviceType`, `planCode`, and plan confirmation context.
 
-`run_drug_coverage_subagent` remains available as a compatibility alias with the same arguments. Neither tool accepts or returns `session_context`; that state stays inside the subagent store and is keyed by `session_id`.
+Only `drug_formulary_lookup` is exposed to the parent orchestrator. It does not accept or return `session_context`; that state stays inside the subagent store and is keyed by `session_id`.
 
 ## Runtime Split
 
@@ -25,7 +25,7 @@ The target production split is about 65-75% deterministic Python and LangGraph, 
 
 Deterministic Python and LangGraph own:
 
-- Session load, normalization, checkpointing, and final state shaping.
+- Session load, normalization, and final state shaping.
 - Plan-name-first resolution through `get_plans`.
 - Dependency invalidation when the user changes plan, drug, ZIP, or pharmacy.
 - U65/O65 policy gates, including deterministic O65 pricing refusal and U65 fallback-NPI coverage checks for non-pricing detail questions.
@@ -65,7 +65,7 @@ flowchart TD
     N -->|respond| M
     N -->|error| L
     L --> M
-    M --> O["save_checkpoint"]
+    M --> O["finalize_state"]
 ```
 
 `call_coverage` delegates to the existing `DSPyAgenticWorkflow`, so current MCP planning behavior is preserved behind stronger state gates.
@@ -116,7 +116,7 @@ The DSPy optimization seed set is `tests/dspy_eval/drug_agent_eval_cases.jsonl`.
 
 ## Production Notes
 
-Use persistent LangGraph checkpoint storage in production if sessions need to survive process restarts. The local implementation defaults to `MemorySaver` for tests and development.
+Runtime session memory is stored by the subagent `session_context` store keyed by `session_id`. If sessions need to survive process restarts, persist that store or replace it with a durable implementation; the graph no longer keeps a separate default `MemorySaver` checkpoint because that duplicated state can replay stale turns.
 
 Instrument node transitions, MCP tool envelopes, selected calls, and final response status. Do not log raw PHI/PII or full user messages in production logs; log trace IDs, tool names, status, and safe metadata instead.
 

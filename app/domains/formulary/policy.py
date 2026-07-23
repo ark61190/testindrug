@@ -97,6 +97,11 @@ _DRUG_CONTEXT_KEYS = (
     "drugName",
     "drugDescription",
     "drugUserConfirmed",
+    "resolvedDrugSelections",
+    "searchedDrugNames",
+    "comparedDrugIds",
+    "comparedDrugNames",
+    "comparedDrugDescriptions",
     "genericEquivalent",
     "brandEquivalent",
     "lastCoverageDisplay",
@@ -160,6 +165,9 @@ _REQUESTED_DRUG_PATTERNS = (
     r"\bi\s+meant\s+(?P<drug>.+?)(?:\s+not\s+.+)?$",
     r"\bwhat\s+about\s+(?P<drug>.+)$",
     r"\bhow\s+much\s+(?:will|would|do|does|did|can)\s+(?:i|we|the\s+member)\s+pay\s+(?:for\s+)?(?P<drug>.+)$",
+    r"\bhow\s+much\s+(?:is|are|will|would|does|do)\s+(?P<drug>.+?)(?:\s+(?:at|near|from|with|using)\b|$)",
+    r"\bcompare\s+(?:the\s+)?(?:price|prices|cost|costs|pricing|copay|co\s+pay)\s+(?:for|of)\s+(?P<drug>.+?)(?:\s+(?:at|near|from|with|using)\b|$)",
+    r"\bcompare\s+(?P<drug>.+?)\s+(?:price|prices|cost|costs|pricing|copay|co\s+pay)(?:\s+(?:at|near|from|with|using)\b|$)",
     r"\blowest\s+price\s+(?:for|of)\s+(?P<drug>.+)$",
     r"\b(?:price|cost|pricing|copay|co\s+pay)\s+(?:for|of)\s+(?P<drug>.+)$",
     r"\b(?:does|do)\s+(?:my\s+)?plan\s+(?:have|require|need)\s+(?:a\s+|any\s+)?(?:quantity\s+limits?|step\s+therapy|prior\s+authorization|prior\s+auth|restrictions?)\s+(?:for|on)\s+(?P<drug>.+)$",
@@ -222,8 +230,12 @@ class FormularyDomainPolicy:
         """
 
         prepared = dict(session_context)
+        prepared.pop("_turnSelectionSourceTool", None)
+        prepared.pop("_turnSelectionValue", None)
+        prepared.pop("_turnRequestedDrugNames", None)
         _normalize_plan_name_context(prepared)
         normalized_message = _normalize_text(message)
+        _apply_option_selection(normalized_message, prepared)
         existing_plan_name = _context_plan_name(prepared)
         message_plan_name = _extract_plan_name(normalized_message)
         if message_plan_name:
@@ -250,6 +262,8 @@ class FormularyDomainPolicy:
         requested_drug_names = [spec["name"] for spec in requested_drug_specs]
         pending_plan_name = _pending_plan_name(prepared)
         pricing_requested = _is_pricing_request(normalized_message)
+        if pricing_requested:
+            prepared["requestIntent"] = "pricing"
 
         if pending_plan_name and prepared.get("planCode"):
             current_plan_name = str(prepared.get("planDescription") or "").strip()
@@ -318,6 +332,7 @@ class FormularyDomainPolicy:
                 )
 
         if requested_drug_names:
+            prepared["_turnRequestedDrugNames"] = requested_drug_names
             prepared["pendingDrugNames"] = requested_drug_names
             if len(requested_drug_names) == 1:
                 prepared["pendingDrugName"] = requested_drug_names[0]
@@ -391,6 +406,12 @@ class FormularyDomainPolicy:
                 in {"search_drugs", "find_pharmacy", "check_drug_coverage", "validate_coverage_readiness"}
             ):
                 continue
+            if call.get("tool") == "find_pharmacy":
+                args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                if not _requires_user_pharmacy(session_context):
+                    continue
+                if not (args.get("zipCode") or session_context.get("pendingPharmacyZipCode")):
+                    continue
             if _tool_requires_service_type(call) and not _resolved_service_type(session_context):
                 continue
             if call.get("tool") == "find_pharmacy" and str(
@@ -516,6 +537,12 @@ class FormularyDomainPolicy:
             args = envelope.get("args") if isinstance(envelope.get("args"), dict) else {}
             result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
             agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+            skip_search_drug_scalar_context = (
+                envelope.get("tool") == "search_drugs"
+                and len(_pending_drug_names(session_context)) > 1
+            )
+            if envelope.get("tool") == "search_drugs":
+                _remember_searched_drug_name(session_context, str(args.get("name") or result.get("query") or ""))
 
             for source in (
                 args,
@@ -524,12 +551,28 @@ class FormularyDomainPolicy:
                 dict_or_empty(result.get("sessionContextUpdates")),
             ):
                 for key in _CONTEXT_UPDATE_KEYS:
+                    if skip_search_drug_scalar_context and key in {"drugId", "drugName", "drugDescription"}:
+                        continue
                     remember(key, source.get(key))
 
             auto_resolved_drug = _auto_resolve_search_result(args, result, session_context)
             if auto_resolved_drug:
+                if _remember_resolved_drug_selection(
+                    session_context,
+                    query=str(args.get("name") or result.get("query") or ""),
+                    selection=auto_resolved_drug,
+                ):
+                    continue
                 for key in _CONTEXT_UPDATE_KEYS:
                     remember(key, auto_resolved_drug.get(key))
+            else:
+                context_updates = dict_or_empty(agent.get("contextUpdates"))
+                if context_updates.get("drugId"):
+                    _remember_resolved_drug_selection(
+                        session_context,
+                        query=str(args.get("name") or result.get("query") or ""),
+                        selection=context_updates,
+                    )
 
             if result.get("genericEquivalent"):
                 session_context["genericEquivalent"] = result["genericEquivalent"]
@@ -547,11 +590,23 @@ class FormularyDomainPolicy:
     def response_options_from_tool_results(
         self,
         results: list[dict[str, Any]],
+        session_context: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        context = session_context or {}
+        selection_tool = (
+            _latest_selection_required_tool(results, context)
+            if session_context is not None
+            else None
+        )
         options: list[dict[str, Any]] = []
         seen: set[str] = set()
         for envelope in results:
             tool = envelope.get("tool")
+            if selection_tool and (
+                tool != selection_tool or not _result_requires_selection(envelope)
+                or _selection_requirement_satisfied(envelope, context)
+            ):
+                continue
             result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
             agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
             for source in (agent.get("responseOptions"), result.get("responseOptions")):
@@ -691,6 +746,57 @@ def _tool_result_sources(envelope: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _latest_selection_required_tool(
+    results: list[dict[str, Any]],
+    session_context: dict[str, Any] | None = None,
+) -> str | None:
+    context = session_context or {}
+    selection_tools = {
+        str(envelope.get("tool") or "").strip()
+        for envelope in results
+        if _result_requires_selection(envelope)
+        and not _selection_requirement_satisfied(envelope, context)
+    }
+    if "get_plans" in selection_tools:
+        return "get_plans"
+    if "search_drugs" in selection_tools and "find_pharmacy" in selection_tools:
+        return "search_drugs" if context.get("_turnRequestedDrugNames") else "find_pharmacy"
+    for tool in ("search_drugs", "find_pharmacy"):
+        if tool in selection_tools:
+            return tool
+    for envelope in reversed(results):
+        if _result_requires_selection(envelope) and not _selection_requirement_satisfied(envelope, context):
+            tool = str(envelope.get("tool") or "").strip()
+            if tool:
+                return tool
+    return None
+
+
+def _result_requires_selection(envelope: dict[str, Any]) -> bool:
+    result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+    agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+    return bool(agent.get("selectionRequired") or agent.get("status") == "selection_required")
+
+
+def _selection_requirement_satisfied(
+    envelope: dict[str, Any],
+    session_context: dict[str, Any],
+) -> bool:
+    tool = str(envelope.get("tool") or "").strip()
+    if tool == "get_plans":
+        return bool(session_context.get("planCode"))
+    if tool == "search_drugs":
+        args = envelope.get("args") if isinstance(envelope.get("args"), dict) else {}
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        query = str(args.get("name") or result.get("query") or "").strip()
+        if query and _pending_drug_name_confirmed(query, session_context):
+            return True
+        return bool(len(_pending_drug_names(session_context)) <= 1 and _confirmed_drug_ids(session_context))
+    if tool == "find_pharmacy":
+        return bool(_confirmed_pharmacy_npis(session_context))
+    return False
+
+
 def _normalize_text(text: str) -> str:
     normalized = re.sub(r"[^a-z0-9]+", " ", text.lower())
     return " ".join(normalized.split())
@@ -777,6 +883,7 @@ def _extract_requested_drug_specs(normalized_message: str) -> list[dict[str, Any
 def _looks_like_formulary_entity_request(normalized_message: str) -> bool:
     return bool(
         any(term in normalized_message for term in _COVERAGE_INTENT_TERMS)
+        or any(term in normalized_message for term in _PRICING_INTENT_TERMS)
         or normalized_message.startswith("what about ")
         or normalized_message.startswith("i meant ")
         or " pay for " in normalized_message
@@ -789,6 +896,244 @@ def _looks_like_option_selection(normalized_message: str) -> bool:
         re.search(r"\boption\s+\d+\b", normalized_message)
         or re.search(r"\b(?:first|second|third|fourth|fifth|last)\s+one\b", normalized_message)
     )
+
+
+def _apply_option_selection(normalized_message: str, session_context: dict[str, Any]) -> None:
+    if _apply_multi_pharmacy_selection(normalized_message, session_context):
+        return
+
+    option = _selected_option(normalized_message, session_context)
+    if not option:
+        return
+
+    source_tool = _option_source_tool(option)
+    metadata = option.get("metadata") if isinstance(option.get("metadata"), dict) else {}
+    value = str(option.get("value") or "").strip()
+
+    if source_tool == "search_drugs":
+        drug_id = value or str(metadata.get("drugId") or "").strip()
+        if not drug_id:
+            return
+        session_context["_turnSelectionSourceTool"] = "search_drugs"
+        session_context["_turnSelectionValue"] = drug_id
+        selection = {
+            "drugId": drug_id,
+            "drugName": metadata.get("drugName") or option.get("label"),
+            "drugDescription": metadata.get("drugDescription") or option.get("label"),
+        }
+        if _remember_resolved_drug_selection(
+            session_context,
+            query="",
+            selection=selection,
+        ):
+            session_context.pop("previousDrugId", None)
+            return
+        session_context["drugId"] = drug_id
+        session_context["drugName"] = metadata.get("drugName") or option.get("label")
+        if metadata.get("drugDescription"):
+            session_context["drugDescription"] = metadata["drugDescription"]
+        session_context["drugUserConfirmed"] = True
+        session_context.pop("previousDrugId", None)
+
+    elif source_tool == "find_pharmacy":
+        pharmacy_npi = value or str(metadata.get("pharmacyNpi") or "").strip()
+        if not pharmacy_npi:
+            return
+        session_context["_turnSelectionSourceTool"] = "find_pharmacy"
+        session_context["_turnSelectionValue"] = pharmacy_npi
+        session_context["pharmacyNpi"] = pharmacy_npi
+        session_context["pharmacyName"] = metadata.get("name") or metadata.get("pharmacyName") or option.get("label")
+        if metadata.get("zip"):
+            session_context["zipCode"] = metadata["zip"]
+            session_context["lastPharmacyZip"] = metadata["zip"]
+        session_context["pharmacyUserConfirmed"] = True
+        for key in (
+            "coverageDefaultPharmacyNpi",
+            "pharmacyChangeRequested",
+            "pendingPharmacyChange",
+            "previousPharmacyNpi",
+        ):
+            session_context.pop(key, None)
+
+    elif source_tool == "get_plans":
+        plan_code = value or str(metadata.get("planCode") or "").strip()
+        if not plan_code:
+            return
+        session_context["_turnSelectionSourceTool"] = "get_plans"
+        session_context["_turnSelectionValue"] = plan_code
+        session_context["planCode"] = plan_code
+        if metadata.get("planDescription"):
+            session_context["planDescription"] = metadata["planDescription"]
+            session_context["planName"] = metadata["planDescription"]
+            session_context["pendingPlanName"] = metadata["planDescription"]
+        if metadata.get("serviceType"):
+            session_context["serviceType"] = metadata["serviceType"]
+        if metadata.get("planYear"):
+            session_context["year"] = metadata["planYear"]
+        session_context["planUserConfirmed"] = True
+        session_context.pop("previousPlanCode", None)
+
+
+def _selected_option(normalized_message: str, session_context: dict[str, Any]) -> dict[str, Any] | None:
+    options = _current_selection_options(session_context)
+    if not options:
+        return None
+
+    ordinal = _selection_ordinal(normalized_message)
+    if ordinal is not None:
+        if 0 <= ordinal < len(options):
+            return options[ordinal]
+        by_value = [
+            option
+            for option in options
+            if isinstance(option, dict) and str(option.get("value") or "") == str(ordinal + 1)
+        ]
+        if len(by_value) == 1:
+            return by_value[0]
+
+    matches = [
+        option
+        for option in options
+        if isinstance(option, dict) and _option_label_matches(normalized_message, option)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _current_selection_options(session_context: dict[str, Any]) -> list[dict[str, Any]]:
+    options = session_context.get("lastResponseOptions")
+    if isinstance(options, list) and options:
+        return [option for option in options if isinstance(option, dict)]
+
+    history = session_context.get("optionHistory")
+    if not isinstance(history, dict):
+        return []
+    buckets = [
+        bucket
+        for bucket in history.values()
+        if isinstance(bucket, list) and bucket
+    ]
+    if len(buckets) != 1:
+        return []
+    return [option for option in buckets[0] if isinstance(option, dict)]
+
+
+def _selection_ordinal(normalized_message: str) -> int | None:
+    match = re.search(r"\boption\s+(\d{1,3})\b", normalized_message)
+    if match:
+        return int(match.group(1)) - 1
+    ordinals = {
+        "first": 0,
+        "second": 1,
+        "third": 2,
+        "fourth": 3,
+        "fifth": 4,
+    }
+    for word, index in ordinals.items():
+        if re.search(rf"\b{word}\s+one\b", normalized_message):
+            return index
+    return None
+
+
+def _option_label_matches(normalized_message: str, option: dict[str, Any]) -> bool:
+    metadata = option.get("metadata") if isinstance(option.get("metadata"), dict) else {}
+    searchable = _normalize_text(
+        " ".join(
+            str(value)
+            for value in (
+                option.get("label"),
+                metadata.get("name"),
+                metadata.get("pharmacyName"),
+                metadata.get("drugName"),
+                metadata.get("drugDescription"),
+                metadata.get("planDescription"),
+                metadata.get("address"),
+            )
+            if value
+        )
+    )
+    value = _normalize_text(str(option.get("value") or ""))
+    if normalized_message and normalized_message == value:
+        return True
+
+    terms = [
+        term
+        for term in normalized_message.split()
+        if term
+        and term
+        not in {
+            "use",
+            "select",
+            "choose",
+            "pick",
+            "the",
+            "one",
+            "option",
+            "please",
+            "for",
+            "at",
+            "on",
+        }
+    ]
+    return bool(terms and searchable and all(term in searchable for term in terms))
+
+
+def _option_source_tool(option: dict[str, Any]) -> str:
+    source = str(option.get("sourceTool") or option.get("tool") or "").strip()
+    if source:
+        return source
+    metadata = option.get("metadata") if isinstance(option.get("metadata"), dict) else {}
+    if metadata.get("drugId"):
+        return "search_drugs"
+    if metadata.get("pharmacyNpi"):
+        return "find_pharmacy"
+    if metadata.get("planCode"):
+        return "get_plans"
+    return ""
+
+
+def _apply_multi_pharmacy_selection(normalized_message: str, session_context: dict[str, Any]) -> bool:
+    pharmacy_names = _extract_pharmacy_names(normalized_message)
+    if len(pharmacy_names) < 2:
+        return False
+
+    history = session_context.get("optionHistory")
+    options = history.get("find_pharmacy") if isinstance(history, dict) else None
+    if not isinstance(options, list):
+        return False
+
+    selected_options = []
+    for pharmacy_name in pharmacy_names:
+        normalized_name = _normalize_text(pharmacy_name)
+        matches = [
+            option
+            for option in options
+            if isinstance(option, dict)
+            and normalized_name
+            and _option_label_matches(normalized_name, option)
+        ]
+        if len(matches) != 1:
+            return False
+        selected_options.append(matches[0])
+
+    npis = []
+    names = []
+    for option in selected_options:
+        metadata = option.get("metadata") if isinstance(option.get("metadata"), dict) else {}
+        npi = str(option.get("value") or metadata.get("pharmacyNpi") or "").strip()
+        if not npi:
+            return False
+        npis.append(npi)
+        names.append(str(metadata.get("name") or metadata.get("pharmacyName") or option.get("label") or ""))
+
+    session_context["comparedPharmacyNpis"] = list(dict.fromkeys(npis))
+    session_context["comparedPharmacyNames"] = [name for name in dict.fromkeys(names) if name]
+    session_context["_turnSelectionSourceTool"] = "find_pharmacy"
+    session_context["_turnSelectionValue"] = ",".join(session_context["comparedPharmacyNpis"])
+    session_context.pop("pharmacyNpi", None)
+    session_context.pop("pharmacyName", None)
+    session_context.pop("coverageDefaultPharmacyNpi", None)
+    session_context["pharmacyUserConfirmed"] = True
+    return True
 
 
 def _split_requested_drug_names(value: str) -> list[str]:
@@ -828,7 +1173,7 @@ def _split_requested_drug_specs(value: str) -> list[dict[str, Any]]:
 def _clean_requested_drug_name(value: str) -> str | None:
     value = re.sub(_STRENGTH_RE, " ", value)
     cleaned = re.sub(
-        r"\b(?:also|any|drug|drugs|form|forms|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|requirement|requirements|prior|authorization|quantity|limit|step|therapy|for|from|of|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
+        r"\b(?:also|any|drug|drugs|form|forms|it|that|this|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|requirement|requirements|prior|authorization|quantity|limit|step|therapy|for|from|of|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
         " ",
         value,
     )
@@ -914,6 +1259,142 @@ def _matches_current_drug(requested_drug_name: str, session_context: dict[str, A
     for key in ("drugName", "drugDescription"):
         current = _normalize_text(str(session_context.get(key) or ""))
         if current and (requested in current or current in requested):
+            return True
+    return False
+
+
+def _remember_resolved_drug_selection(
+    session_context: dict[str, Any],
+    *,
+    query: str,
+    selection: dict[str, Any],
+) -> bool:
+    pending_names = _pending_drug_names(session_context)
+    if len(pending_names) <= 1:
+        return False
+
+    drug_id = str(selection.get("drugId") or "").strip()
+    if not drug_id:
+        return False
+
+    pending_key = _pending_drug_key_for_selection(
+        pending_names,
+        query=query,
+        selection=selection,
+    )
+    if not pending_key:
+        return False
+
+    resolved = session_context.get("resolvedDrugSelections")
+    if not isinstance(resolved, dict):
+        resolved = {}
+    resolved[pending_key] = {
+        "drugId": drug_id,
+        "drugName": selection.get("drugName"),
+        "drugDescription": selection.get("drugDescription") or selection.get("drugName"),
+    }
+    session_context["resolvedDrugSelections"] = resolved
+
+    ordered = [
+        resolved.get(_normalize_text(name))
+        for name in pending_names
+    ]
+    for key in ("drugId", "drugName", "drugDescription"):
+        session_context.pop(key, None)
+
+    if not all(isinstance(item, dict) and item.get("drugId") for item in ordered):
+        session_context.pop("comparedDrugIds", None)
+        session_context.pop("comparedDrugNames", None)
+        session_context.pop("comparedDrugDescriptions", None)
+        session_context.pop("drugUserConfirmed", None)
+        return True
+
+    session_context["comparedDrugIds"] = [str(item["drugId"]) for item in ordered if isinstance(item, dict)]
+    session_context["comparedDrugNames"] = [
+        str(item.get("drugName") or "")
+        for item in ordered
+        if isinstance(item, dict) and item.get("drugName")
+    ]
+    session_context["comparedDrugDescriptions"] = [
+        str(item.get("drugDescription") or "")
+        for item in ordered
+        if isinstance(item, dict) and item.get("drugDescription")
+    ]
+    session_context["drugUserConfirmed"] = True
+    return True
+
+
+def _pending_drug_key_for_selection(
+    pending_names: list[str],
+    *,
+    query: str,
+    selection: dict[str, Any],
+) -> str | None:
+    normalized_query = _normalize_text(query)
+    for pending_name in pending_names:
+        pending_key = _normalize_text(pending_name)
+        if pending_key and normalized_query and (
+            pending_key in normalized_query or normalized_query in pending_key
+        ):
+            return pending_key
+
+    searchable = _normalize_text(
+        " ".join(
+            str(value)
+            for value in (
+                selection.get("drugName"),
+                selection.get("drugDescription"),
+                selection.get("groupName"),
+            )
+            if value
+        )
+    )
+    matches = [
+        _normalize_text(pending_name)
+        for pending_name in pending_names
+        if _normalize_text(pending_name)
+        and searchable
+        and (
+            _normalize_text(pending_name) in searchable
+            or searchable in _normalize_text(pending_name)
+        )
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _has_unresolved_requested_drug_selection(session_context: dict[str, Any]) -> bool:
+    pending_names = _pending_drug_names(session_context)
+    if len(pending_names) <= 1:
+        return False
+    resolved_ids = _confirmed_drug_ids(session_context)
+    if len(resolved_ids) >= len(pending_names):
+        return False
+    return any(
+        not _pending_drug_name_confirmed(pending_name, session_context)
+        for pending_name in pending_names
+    )
+
+
+def _pending_drug_name_confirmed(pending_name: str, session_context: dict[str, Any]) -> bool:
+    pending = _normalize_text(pending_name)
+    if not pending:
+        return False
+
+    resolved = session_context.get("resolvedDrugSelections")
+    if isinstance(resolved, dict) and isinstance(resolved.get(pending), dict):
+        return bool(resolved[pending].get("drugId"))
+
+    scalar_values = [
+        str(session_context.get("drugName") or ""),
+        str(session_context.get("drugDescription") or ""),
+    ]
+    list_values = [
+        *(_string_values(session_context.get("comparedDrugNames"))),
+        *(_string_values(session_context.get("comparedDrugDescriptions"))),
+    ]
+    for value in scalar_values + list_values:
+        normalized_value = _normalize_text(value)
+        if normalized_value and (pending in normalized_value or normalized_value in pending):
             return True
     return False
 
@@ -1004,21 +1485,20 @@ def _dose_hint_for_query(query: str, session_context: dict[str, Any]) -> dict[st
 
 
 def _drug_matches_hint(drug: dict[str, Any], hint: dict[str, Any]) -> bool:
-    searchable = _normalize_text(
-        " ".join(
-            str(value)
-            for value in (
-                drug.get("drugName"),
-                drug.get("drugDescription"),
-                drug.get("doseForm"),
-                drug.get("groupName"),
-            )
-            if value
+    searchable_raw = " ".join(
+        str(value)
+        for value in (
+            drug.get("drugName"),
+            drug.get("drugDescription"),
+            drug.get("doseForm"),
+            drug.get("groupName"),
         )
+        if value
     )
+    searchable = _normalize_text(searchable_raw)
     strength_hints = _string_values(hint.get("strengthHints"))
     form_hints = _string_values(hint.get("formHints"))
-    if strength_hints and not all(_normalize_text(item) in searchable for item in strength_hints):
+    if strength_hints and not all(_strength_hint_matches(item, searchable_raw) for item in strength_hints):
         return False
     if form_hints and not all(_form_hint_matches(item, searchable) for item in form_hints):
         return False
@@ -1034,6 +1514,16 @@ def _form_hint_matches(hint: str, searchable: str) -> bool:
     if normalized_hint == "er":
         return "extended release" in searchable
     return False
+
+
+def _strength_hint_matches(hint: str, searchable_raw: str) -> bool:
+    normalized_hint = _normalize_strength_hint(hint)
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([a-z%]+)", normalized_hint)
+    searchable = searchable_raw.lower()
+    if not match:
+        return _normalize_text(normalized_hint) in _normalize_text(searchable)
+    amount, unit = match.groups()
+    return bool(re.search(rf"(?<![\d.]){re.escape(amount)}\s*{re.escape(unit)}\b", searchable))
 
 
 def _coverage_call_has_unresolved_dependencies(
@@ -1054,6 +1544,9 @@ def _coverage_call_has_unresolved_dependencies(
     pharmacy_npi = str(args.get("pharmacyNpi") or "")
 
     if not drug_id or not plan_code or not year or service_type not in {"U65", "O65"}:
+        return True
+
+    if _has_unresolved_requested_drug_selection(session_context):
         return True
 
     if _has_tool_call(same_round_calls, "search_drugs") and not _is_known_drug_id(
@@ -1117,6 +1610,8 @@ def _coverage_calls_from_context(
 
     drug_ids = _confirmed_drug_ids(session_context)
     if not drug_ids:
+        return []
+    if _has_unresolved_requested_drug_selection(session_context):
         return []
 
     if any(
@@ -1225,6 +1720,14 @@ def _has_search_result(drug_name: str, tool_results: list[dict[str, Any]]) -> bo
 
 def _has_search_history(session_context: dict[str, Any], drug_name: str) -> bool:
     normalized_drug = _normalize_text(drug_name)
+    searched_names = _string_values(session_context.get("searchedDrugNames"))
+    if any(
+        normalized_drug
+        and (normalized_drug in _normalize_text(name) or _normalize_text(name) in normalized_drug)
+        for name in searched_names
+    ):
+        return True
+
     history = session_context.get("optionHistory")
     options = history.get("search_drugs") if isinstance(history, dict) else None
     if not isinstance(options, list):
@@ -1249,6 +1752,16 @@ def _has_search_history(session_context: dict[str, Any], drug_name: str) -> bool
         ):
             return True
     return False
+
+
+def _remember_searched_drug_name(session_context: dict[str, Any], drug_name: str) -> None:
+    normalized = " ".join(str(drug_name or "").split())
+    if not normalized:
+        return
+    values = _string_values(session_context.get("searchedDrugNames"))
+    if normalized not in values:
+        values.append(normalized)
+    session_context["searchedDrugNames"] = values
 
 
 def _pending_drug_names(session_context: dict[str, Any]) -> list[str]:
@@ -1335,22 +1848,22 @@ def _is_known_drug_id(
     *,
     tool_results: list[dict[str, Any]] | None = None,
 ) -> bool:
-    if drug_id in _tool_result_values(tool_results or [], "search_drugs", "drugId"):
+    if drug_id in _tool_context_values(tool_results or [], "search_drugs", "drugId"):
         return True
     return drug_id in _known_values(
         session_context,
         scalar_keys=("drugId",),
         list_keys=("comparedDrugIds",),
-        option_tool="search_drugs",
     )
 
 
 def _is_known_pharmacy_npi(pharmacy_npi: str, session_context: dict[str, Any]) -> bool:
+    if not pharmacy_npi:
+        return False
     return pharmacy_npi in _known_values(
         session_context,
         scalar_keys=("pharmacyNpi",),
         list_keys=("comparedPharmacyNpis",),
-        option_tool="find_pharmacy",
     )
 
 
@@ -1359,7 +1872,6 @@ def _known_values(
     *,
     scalar_keys: tuple[str, ...],
     list_keys: tuple[str, ...],
-    option_tool: str,
 ) -> set[str]:
     values: set[str] = set()
     for key in scalar_keys:
@@ -1371,13 +1883,26 @@ def _known_values(
         if isinstance(value, list):
             values.update(str(item) for item in value if item not in (None, ""))
 
-    history = session_context.get("optionHistory")
-    options = history.get(option_tool) if isinstance(history, dict) else None
-    if isinstance(options, list):
-        for option in options:
-            if not isinstance(option, dict):
-                continue
-            value = option.get("value")
+    return values
+
+
+def _tool_context_values(
+    tool_results: list[dict[str, Any]],
+    tool_name: str,
+    key: str,
+) -> set[str]:
+    values: set[str] = set()
+    for envelope in tool_results:
+        if not isinstance(envelope, dict) or envelope.get("tool") != tool_name:
+            continue
+        result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+        agent = result.get("agent") if isinstance(result.get("agent"), dict) else {}
+        for source in (
+            dict_or_empty(agent.get("contextUpdates")),
+            dict_or_empty(result.get("sessionContextUpdates")),
+            result,
+        ):
+            value = source.get(key) if isinstance(source, dict) else None
             if value not in (None, ""):
                 values.add(str(value))
     return values

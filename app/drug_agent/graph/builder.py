@@ -7,7 +7,6 @@ import re
 from datetime import date
 from typing import Any
 
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.agentic_workflow import DSPyAgenticWorkflow
@@ -86,8 +85,11 @@ class DrugCoverageGraphWorkflow:
             or getattr(self.inner_workflow, "domain_policy", None)
             or FormularyDomainPolicy()
         )
-        self.graph = self._build_graph().compile(
-            checkpointer=checkpointer if checkpointer is not None else MemorySaver()
+        graph_builder = self._build_graph()
+        self.graph = (
+            graph_builder.compile(checkpointer=checkpointer)
+            if checkpointer is not None
+            else graph_builder.compile()
         )
 
     def invoke(self, initial_state: dict[str, Any]) -> dict[str, Any]:
@@ -223,8 +225,11 @@ class DrugCoverageGraphWorkflow:
         changed_fields = dict(state.get("changed_fields") or {})
         _remember_context_changes(changed_fields, state.get("session_context") or {}, context)
 
-        intent = _classify_intent(message)
+        classified_intent = _classify_intent(message)
+        intent = _effective_turn_intent(classified_intent, context)
         request_type = _classify_request_type(message, context)
+        if context.get("_turnSelectionSourceTool") and request_type == "new_request":
+            request_type = "clarification_answer"
         context["requestIntent"] = intent
         context["requestType"] = request_type
         drug_names = _drug_names_from_context(context)
@@ -352,7 +357,7 @@ class DrugCoverageGraphWorkflow:
 
         agent = result_payload.get("agent") if isinstance(result_payload.get("agent"), dict) else {}
         if agent.get("selectionRequired") or agent.get("status") == "selection_required":
-            options = self.domain_policy.response_options_from_tool_results(tool_results)
+            options = self.domain_policy.response_options_from_tool_results(tool_results, context)
             if options:
                 context["lastResponseOptions"] = options
                 self.domain_policy.merge_response_options(context, options)
@@ -541,6 +546,22 @@ class DrugCoverageGraphWorkflow:
         combined_tool_calls = prior_tool_calls + inner_tool_calls
         final_state["tool_results"] = combined_tool_results
         final_state["selected_tool_calls"] = combined_tool_calls
+        final_state["intent"] = state.get("intent") or final_state.get("intent")
+        final_state["request_type"] = state.get("request_type") or final_state.get("request_type")
+        final_state["service_type"] = state.get("service_type") or _resolved_service_type(final_state.get("session_context") or {})
+        if _needs_u65_pricing_zip(final_state):
+            question = "What is the 5-digit ZIP code for the pharmacy where you fill your prescriptions?"
+            final_state.update(
+                {
+                    "answer": question,
+                    "requires_user_input": True,
+                    "clarification_field": "zipcode",
+                    "clarification_question": question,
+                    "response_options": [],
+                    "ui_state": "NEEDS_INPUT",
+                    "conversation_step": "NEEDS_INPUT",
+                }
+            )
         return {
             "final_state": final_state,
             "session_context": dict(final_state.get("session_context") or state.get("session_context") or {}),
@@ -705,6 +726,8 @@ def _classify_intent(message: str) -> str:
         return "pricing"
     if _is_explain_request(normalized):
         return "explain_term"
+    if has_coverage and _asks_coverage_status(normalized) and _asks_coverage_detail(normalized):
+        return "coverage"
     if any(term in normalized for term in ("prior auth", "prior authorization", "preauth", "authorization required", "need authorization", "needs authorization")):
         return "prior_authorization"
     if any(term in normalized for term in ("step therapy", "step edit")):
@@ -722,6 +745,8 @@ def _classify_intent(message: str) -> str:
 
 def _classify_request_type(message: str, context: dict[str, Any]) -> str:
     normalized = _normalize(message)
+    if context.get("_turnSelectionSourceTool"):
+        return "clarification_answer"
     if context.get("pending_clarification") or context.get("pendingClarification"):
         return "clarification_answer"
     if any(term in normalized for term in ("different pharmacy", "another pharmacy", "new pharmacy", "change pharmacy")):
@@ -733,6 +758,21 @@ def _classify_request_type(message: str, context: dict[str, Any]) -> str:
     if any(term in normalized for term in ("actually", "instead", "correction", "i meant")):
         return "correction"
     return "new_request"
+
+
+def _effective_turn_intent(classified_intent: str, context: dict[str, Any]) -> str:
+    previous_intent = str(context.get("requestIntent") or "")
+    if (
+        classified_intent == "general"
+        and previous_intent in (_DETAIL_INTENTS | _PRICING_INTENTS | {"coverage"})
+        and (
+            context.get("_turnSelectionSourceTool")
+            or context.get("pending_clarification")
+            or context.get("pendingClarification")
+        )
+    ):
+        return previous_intent
+    return classified_intent
 
 
 def _extract_clarification_value(field: str, message: str) -> Any:
@@ -805,6 +845,22 @@ def _is_explain_request(normalized: str) -> bool:
     )
 
 
+def _asks_coverage_status(normalized: str) -> bool:
+    return bool(
+        re.search(r"\b(?:covered|coverage|formulary)\b", normalized)
+        or re.search(r"\bon\s+(?:my\s+)?formulary\b", normalized)
+    )
+
+
+def _asks_coverage_detail(normalized: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:tier|prior\s+auth|prior\s+authorization|preauth|step\s+therapy|quantity\s+limits?|restrictions?)\b",
+            normalized,
+        )
+    )
+
+
 def _plan_is_resolved(context: dict[str, Any]) -> bool:
     return bool(context.get("planCode") and _resolved_service_type(context) in _SERVICE_TYPES)
 
@@ -847,6 +903,25 @@ def _requires_u65_user_pharmacy(state: DrugAgentState, context: dict[str, Any]) 
     ):
         return True
     return intent not in _DETAIL_INTENTS
+
+
+def _needs_u65_pricing_zip(final_state: dict[str, Any]) -> bool:
+    context = final_state.get("session_context") if isinstance(final_state.get("session_context"), dict) else {}
+    intent = str(final_state.get("intent") or context.get("requestIntent") or "")
+    if intent not in _PRICING_INTENTS:
+        return False
+    if _resolved_service_type(context) != "U65":
+        return False
+    if context.get("pharmacyNpi") or context.get("comparedPharmacyNpis"):
+        return False
+    if context.get("pendingPharmacyZipCode"):
+        return False
+    if final_state.get("requires_user_input") and final_state.get("clarification_field") == "drug_id":
+        return False
+    response_options = final_state.get("response_options")
+    if isinstance(response_options, list) and response_options and str(final_state.get("ui_state") or "").upper() == "SELECTION_REQUIRED":
+        return False
+    return bool(context.get("drugId") or context.get("comparedDrugIds"))
 
 
 def _u65_default_coverage_pharmacy_npi() -> str:

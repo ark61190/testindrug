@@ -21,6 +21,7 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 AGENT_CONTRACT_VERSION = "formulary-agent-result-v2"
+_DISABLED_MCP_TOOLS = {"resolve_location", "start_session"}
 
 
 @dataclass(frozen=True)
@@ -413,8 +414,6 @@ class ToolRegistry:
         """
         if name == "validate_coverage_readiness":
             return _fallback_validate_coverage_readiness(args)
-        if name == "resolve_location":
-            return _fallback_resolve_location(args)
         raise RuntimeError(
             f"MCP server is unavailable; fallback execution is not implemented for '{name}'."
         )
@@ -488,19 +487,6 @@ def _fallback_tool_definitions() -> list[dict[str, Any]]:
             },
         },
         {
-            "name": "resolve_location",
-            "description": "Convert city/state text into a ZIP confirmation question before pharmacy search.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "locationDescription": {"type": "string", "minLength": 2},
-                    "suggestedZipCode": {"type": "string", "pattern": "^\\d{5}$"},
-                },
-                "required": ["locationDescription"],
-            },
-        },
-        {
             "name": "validate_coverage_readiness",
             "description": "Validate required coverage fields before invoking coverage.",
             "inputSchema": {
@@ -559,32 +545,6 @@ def _fallback_validate_coverage_readiness(args: dict[str, Any]) -> dict[str, Any
             "contextUpdates": {},
             "responseOptions": [],
             "nextActions": [],
-        },
-    }
-
-
-def _fallback_resolve_location(args: dict[str, Any]) -> dict[str, Any]:
-    location = str(args.get("locationDescription") or "").strip()
-    suggested_zip = str(args.get("suggestedZipCode") or "").strip()
-    question = (
-        f"For {location} I believe the ZIP code is {suggested_zip}. Is that correct?"
-        if suggested_zip
-        else f"What is the 5-digit ZIP code for {location}?"
-    )
-    return {
-        "locationDescription": location,
-        "suggestedZipCode": suggested_zip or None,
-        "confirmationQuestion": question,
-        "zipConfirmed": False,
-        "agent": {
-            "contractVersion": AGENT_CONTRACT_VERSION,
-            "tool": "resolve_location",
-            "status": "confirmation_required" if suggested_zip else "zip_required",
-            "summary": question,
-            "selectionRequired": False,
-            "contextUpdates": {},
-            "responseOptions": [],
-            "nextActions": [{"type": "ask_user", "question": question}],
         },
     }
 
@@ -695,7 +655,11 @@ def _validate_schema_values(tool_name: str, schema: dict[str, Any], args: dict[s
 
 def _enhance_tool_definitions(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Add LLM-friendly metadata without changing the MCP transport contract."""
-    return [_merge_tool_override(tool_def) for tool_def in tool_defs]
+    return [
+        _merge_tool_override(tool_def)
+        for tool_def in tool_defs
+        if str(tool_def.get("name") or "") not in _DISABLED_MCP_TOOLS
+    ]
 
 
 def _merge_tool_override(tool_def: dict[str, Any]) -> dict[str, Any]:
@@ -854,6 +818,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "Pass only the bare drug base name. Strip strength, dose, route, and directions; use returned options to resolve exact dosage/form.",
             "When session_context.pendingDrugDoseHints contains a strength/form for the drug, treat that as the user's exact selection constraint against returned drugDescription/doseForm options.",
             "When Java returns bestMatch=true or exactly one result, use agent.contextUpdates.drugId directly.",
+            "If multiple drug options are returned and no exact dose/form uniquely matches, ask the user to select; do not choose an arbitrary option from responseOptions.",
             "If session_context.pendingDrugNames is present and drugId is absent, call search_drugs once for each pending drug before any coverage call.",
         ],
         "x-display": {"option_source": "result.drugs", "option_label": "drugName + drugDescription", "option_value": "drugId|drugName"},
@@ -1002,7 +967,7 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
             "When session_context.pharmacyChangeRequested=true, never call this with previousPharmacyNpi or with a blank pharmacyNpi for U65.",
             "When session_context.pendingDrugNames is present, never call this with previousDrugId or any drugId that was not returned by search_drugs or selected from optionHistory.",
             "For U65 PA, tier, step therapy, quantity limit, and coverage-only questions, Python may inject U65_FALLBACK_PHARMACY_NPI so coverage can be checked without find_pharmacy.",
-            "For U65 pricing or pharmacy comparison, pharmacyNpi must come from find_pharmacy option history or a previously confirmed user-selected pharmacy.",
+            "For U65 pricing or pharmacy comparison, pharmacyNpi must be a previously confirmed user-selected pharmacy, not merely the first item in find_pharmacy responseOptions.",
         ],
         "x-display": {
             "coverage_fields": [
@@ -1015,53 +980,5 @@ _TOOL_METADATA_OVERRIDES: dict[str, dict[str, Any]] = {
                 "brandEquivalent",
             ]
         },
-    },
-    "resolve_location": {
-        "description": (
-            "Convert a city/state location description into a user-confirmed 5-digit ZIP code. "
-            "Use before find_pharmacy when the user gives a location but no ZIP."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["locationDescription"],
-            "properties": {
-                "locationDescription": {
-                    "type": "string",
-                    "minLength": 2,
-                    "description": "City/state text from the user, for example Pelham AL or near Birmingham Alabama.",
-                },
-                "suggestedZipCode": {
-                    "type": "string",
-                    "pattern": "^\\d{5}$",
-                    "description": "Optional suggested ZIP to ask the user to confirm.",
-                },
-            },
-        },
-        "outputSchema": {
-            "type": "object",
-            "properties": {
-                "locationDescription": {"type": "string"},
-                "suggestedZipCode": {"type": "string"},
-                "confirmationQuestion": {"type": "string"},
-                "zipConfirmed": {"type": "boolean"},
-                "agent": {"type": "object"},
-            },
-        },
-        "examples": [
-            {
-                "user": "near Pelham Alabama",
-                "call": {
-                    "tool": "resolve_location",
-                    "args": {"locationDescription": "Pelham Alabama", "suggestedZipCode": "35124"},
-                },
-            }
-        ],
-        "x-agent-hints": [
-            "Call only when the user gave city/state/location text but no explicit 5-digit ZIP.",
-            "Do not call in the same planning round as find_pharmacy; ask the confirmationQuestion first.",
-            "If the user confirms the suggested ZIP later, call find_pharmacy with that ZIP.",
-            "Skip for PA, tier, step therapy, quantity limit, and coverage-only U65 requests that do not require user pharmacy pricing.",
-        ],
     },
 }
