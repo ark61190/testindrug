@@ -11,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agent.agentic_workflow import DSPyAgenticWorkflow
 from app.config import get_settings
-from app.domains.formulary.policy import FormularyDomainPolicy
+from app.domains.formulary.policy import FormularyDomainPolicy, plan_lookup_name
 from app.drug_agent.graph.routes import route_after_policy, route_after_validation
 from app.drug_agent.graph.state import DrugAgentState
 from app.drug_agent.observability.tracing import record_graph_step
@@ -53,6 +53,8 @@ _PRICING_TERMS = (
     "co-pay",
     "how much",
     "out of pocket",
+    "cheapest",
+    "lowest",
 )
 _PHARMACY_TERMS = ("pharmacy", "pharmacies", "cvs", "walgreens", "walmart", "publix", "costco", "kroger")
 
@@ -329,7 +331,7 @@ class DrugCoverageGraphWorkflow:
             )
 
         year = str(context.get("year") or state.get("benefit_year") or get_settings().default_year or date.today().year)
-        call = {"tool": "get_plans", "args": {"year": year, "planName": plan_name}}
+        call = {"tool": "get_plans", "args": {"year": year, "planName": plan_lookup_name(plan_name)}}
         tool_results = self._invoke_many_tools([call], correlation_id=state.get("trace_id"))
         merged_tool_results = list(state.get("tool_results") or []) + tool_results
         self.domain_policy.merge_tool_results_into_context(context, tool_results)
@@ -728,14 +730,16 @@ def _classify_intent(message: str) -> str:
         return "explain_term"
     if has_coverage and _asks_coverage_status(normalized) and _asks_coverage_detail(normalized):
         return "coverage"
-    if any(term in normalized for term in ("prior auth", "prior authorization", "preauth", "authorization required", "need authorization", "needs authorization")):
+    if any(term in normalized for term in ("prior auth", "prior authorization", "preauth", "authorization required", "need authorization", "needs authorization")) or re.search(r"\bpa\b", normalized):
         return "prior_authorization"
-    if any(term in normalized for term in ("step therapy", "step edit")):
+    if any(term in normalized for term in ("step therapy", "step edit")) or re.search(r"\bst\b", normalized):
         return "step_therapy"
     if any(term in normalized for term in ("quantity limit", "quantity limits", "qty limit", "ql")):
         return "quantity_limit"
     if any(term in normalized for term in ("tier", "drug level")):
         return "tier"
+    if " plan for " in normalized:
+        return "coverage"
     if normalized.startswith(("i meant ", "what about ")):
         return "coverage"
     if has_coverage:
@@ -908,7 +912,7 @@ def _requires_u65_user_pharmacy(state: DrugAgentState, context: dict[str, Any]) 
 def _needs_u65_pricing_zip(final_state: dict[str, Any]) -> bool:
     context = final_state.get("session_context") if isinstance(final_state.get("session_context"), dict) else {}
     intent = str(final_state.get("intent") or context.get("requestIntent") or "")
-    if intent not in _PRICING_INTENTS:
+    if intent not in _PRICING_INTENTS and not context.get("pharmacyChangeRequested"):
         return False
     if _resolved_service_type(context) != "U65":
         return False

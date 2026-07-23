@@ -126,11 +126,15 @@ _COVERAGE_INTENT_TERMS = (
     "find",
     "prior authorization",
     "prior auth",
+    "pa",
     "preauth",
     "authorization required",
     "quantity limit",
     "quantity limits",
+    "qty limit",
+    "ql",
     "step therapy",
+    "st",
     "restriction",
     "restrictions",
 )
@@ -144,6 +148,8 @@ _PRICING_INTENT_TERMS = (
     "co-pay",
     "how much",
     "out of pocket",
+    "cheapest",
+    "lowest",
 )
 _COVERAGE_DETAIL_INTENTS = {"coverage", "prior_authorization", "step_therapy", "quantity_limit", "tier"}
 _PRICING_INTENTS = {"pricing", "coverage_and_pricing"}
@@ -166,21 +172,24 @@ _REQUESTED_DRUG_PATTERNS = (
     r"\bwhat\s+about\s+(?P<drug>.+)$",
     r"\bhow\s+much\s+(?:will|would|do|does|did|can)\s+(?:i|we|the\s+member)\s+pay\s+(?:for\s+)?(?P<drug>.+)$",
     r"\bhow\s+much\s+(?:is|are|will|would|does|do)\s+(?P<drug>.+?)(?:\s+(?:at|near|from|with|using)\b|$)",
+    r"\b(?:which\s+)?(?:nearby\s+)?pharmacy\s+(?:(?:has\s+the|is)\s+)?(?:lowest|cheapest)\s+(?:price\s+)?(?:for|of)\s+(?P<drug>.+?)(?:\s+(?:at|near|in|from|with|using)\b|$)",
     r"\bcompare\s+(?:the\s+)?(?:price|prices|cost|costs|pricing|copay|co\s+pay)\s+(?:for|of)\s+(?P<drug>.+?)(?:\s+(?:at|near|from|with|using)\b|$)",
     r"\bcompare\s+(?P<drug>.+?)\s+(?:price|prices|cost|costs|pricing|copay|co\s+pay)(?:\s+(?:at|near|from|with|using)\b|$)",
     r"\blowest\s+price\s+(?:for|of)\s+(?P<drug>.+)$",
     r"\b(?:price|cost|pricing|copay|co\s+pay)\s+(?:for|of)\s+(?P<drug>.+)$",
-    r"\b(?:does|do)\s+(?:my\s+)?plan\s+(?:have|require|need)\s+(?:a\s+|any\s+)?(?:quantity\s+limits?|step\s+therapy|prior\s+authorization|prior\s+auth|restrictions?)\s+(?:for|on)\s+(?P<drug>.+)$",
-    r"\b(?:prior\s+authorization|prior\s+auth|preauth|step\s+therapy|quantity\s+limits?|restrictions?)\s+(?:requirement|requirements|required|needed|apply|applies)?\s*(?:for|on)\s+(?P<drug>.+)$",
+    r"\b(?:does|do)\s+(?:my\s+)?plan\s+(?:have|require|need)\s+(?:a\s+|any\s+)?(?:quantity\s+limits?|qty\s+limits?|ql|step\s+therapy|st|prior\s+authorization|prior\s+auth|pa|restrictions?)\s+(?:for|on)\s+(?P<drug>.+)$",
+    r"\b(?:prior\s+authorization|prior\s+auth|preauth|pa|step\s+therapy|st|quantity\s+limits?|qty\s+limits?|ql|restrictions?)\s+(?:requirement|requirements|required|needed|apply|applies)?\s*(?:for|on)?\s+(?P<drug>.+)$",
     r"\b(?:check|lookup|look up|look for|search|find|price|cost)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:at|with|using|near)\s+(?:a\s+)?(?:different|new|another)\s+pharmacy\b",
     r"\b(?:check|lookup|look up|look for|search|find)\s+(?:for\s+)?(?P<drug>.+?)\s+(?:different|new|another)\s+pharmacy\b",
     r"\bwhat\s+tier\s+(?:is|are)\s+(?P<drug>.+)$",
-    r"\b(?:is|are)\s+(?:prior\s+authorization|prior\s+auth|preauth|step\s+therapy|quantity\s+limits?|a\s+quantity\s+limit)\s+(?:required|needed|applied?|there)?\s*(?:for|on)\s+(?P<drug>.+)$",
+    r"\b(?:is|are)\s+(?:prior\s+authorization|prior\s+auth|preauth|pa|step\s+therapy|st|quantity\s+limits?|qty\s+limits?|ql|a\s+quantity\s+limit)\s+(?:required|needed|applied?|there)?\s*(?:for|on)\s+(?P<drug>.+)$",
+    r"\bcheck\s+if\s+(?P<drug>.+?)\s+(?:is|are)\s+(?:covered|on\s+(?:my\s+)?formulary|in\s+(?:my\s+)?formulary)\b",
     r"\b(?:is|are)\s+(?P<drug>.+?)\s+(?:covered|on\s+(?:my\s+)?formulary|in\s+(?:my\s+)?formulary)\b",
     r"\b(?:does|do)\s+(?P<drug>.+?)\s+(?:require|need|have)\b",
     r"\bhow\s+much\s+(?:will|does|would|is)?\s*(?P<drug>[a-z][a-z0-9\s-]+?)\s+(?:cost|run|be)\b",
     r"\b(?:what|how\s+much)\s+(?:is|are|will|does)?\s*(?:the\s+)?(?:cost|price|pricing|copay|co\s+pay)\s+(?:for|of)?\s*(?P<drug>.+)$",
     r"\bcoverage\s+for\s+(?P<drug>.+)$",
+    r"\bplan\s+for\s+(?P<drug>.+)$",
     r"\b(?:check|lookup|look up|look for|search|find|price|cost|pricing|copay)\s+(?:for\s+)?(?P<drug>.+)$",
 )
 _PLAN_NAME_PATTERNS = (
@@ -420,13 +429,13 @@ class FormularyDomainPolicy:
                 continue
             if _is_stale_coverage_call(call, session_context):
                 continue
-            adjusted.append(call)
+            adjusted.append(_normalize_get_plans_lookup_call(call))
 
         pending_drug_names = _pending_drug_names(session_context)
         if needs_plan_resolution and not _has_tool_call(adjusted, "get_plans"):
             plan_args = {
                 "year": str(session_context.get("year") or get_settings().default_year or date.today().year),
-                "planName": pending_plan_name,
+                "planName": plan_lookup_name(pending_plan_name),
             }
             if service_type in {"U65", "O65"}:
                 plan_args["serviceType"] = service_type
@@ -598,6 +607,9 @@ class FormularyDomainPolicy:
             if session_context is not None
             else None
         )
+        has_selection_required_result = any(_result_requires_selection(envelope) for envelope in results)
+        if session_context is not None and has_selection_required_result and not selection_tool:
+            return []
         options: list[dict[str, Any]] = []
         seen: set[str] = set()
         for envelope in results:
@@ -798,7 +810,13 @@ def _selection_requirement_satisfied(
 
 
 def _normalize_text(text: str) -> str:
-    normalized = re.sub(r"[^a-z0-9]+", " ", text.lower())
+    with_decimal_tokens = re.sub(
+        r"(?<=\d)\.(?=\d)",
+        "decimalpoint",
+        text.lower(),
+    )
+    normalized = re.sub(r"[^a-z0-9]+", " ", with_decimal_tokens)
+    normalized = normalized.replace("decimalpoint", ".")
     return " ".join(normalized.split())
 
 
@@ -827,6 +845,24 @@ def _context_plan_name(session_context: dict[str, Any]) -> str | None:
 def _pending_plan_name(session_context: dict[str, Any]) -> str | None:
     value = str(session_context.get("pendingPlanName") or session_context.get("planName") or "").strip()
     return value or None
+
+
+def plan_lookup_name(plan_name: str | None) -> str:
+    value = " ".join(str(plan_name or "").split())
+    if not value:
+        return ""
+    return re.sub(r"\s+plan$", "", value, flags=re.IGNORECASE).strip() or value
+
+
+def _normalize_get_plans_lookup_call(call: dict[str, Any]) -> dict[str, Any]:
+    if call.get("tool") != "get_plans":
+        return call
+    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    if not args.get("planName"):
+        return call
+    adjusted = dict(call)
+    adjusted["args"] = {**args, "planName": plan_lookup_name(str(args.get("planName") or ""))}
+    return adjusted
 
 
 def _plan_names_match(left: str, right: str) -> bool:
@@ -886,6 +922,7 @@ def _looks_like_formulary_entity_request(normalized_message: str) -> bool:
         or any(term in normalized_message for term in _PRICING_INTENT_TERMS)
         or normalized_message.startswith("what about ")
         or normalized_message.startswith("i meant ")
+        or " plan for " in normalized_message
         or " pay for " in normalized_message
         or "lowest price" in normalized_message
     )
@@ -1173,7 +1210,7 @@ def _split_requested_drug_specs(value: str) -> list[dict[str, Any]]:
 def _clean_requested_drug_name(value: str) -> str | None:
     value = re.sub(_STRENGTH_RE, " ", value)
     cleaned = re.sub(
-        r"\b(?:also|any|drug|drugs|form|forms|it|that|this|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|requirement|requirements|prior|authorization|quantity|limit|step|therapy|for|from|of|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
+        r"\b(?:also|any|drug|drugs|form|forms|if|is|are|it|that|this|medication|medications|medicine|coverage|covered|cost|costs|price|prices|tier|formulary|require|requires|required|requirement|requirements|prior|authorization|pa|quantity|qty|ql|limit|step|therapy|st|for|from|of|my|the|tablet|tablets|capsule|capsules|oral|injectable|injection|solution)\b",
         " ",
         value,
     )
@@ -1188,6 +1225,12 @@ def _extract_plan_name(normalized_message: str) -> str | None:
             continue
         value = " ".join(match.group("plan").split())
         value = re.sub(r"\bfor\s+20\d{2}\b.*$", "", value).strip()
+        value = re.sub(r"\s+for\s+.+$", "", value).strip()
+        value = re.sub(
+            r"\b(?:check|lookup|look\s+up|find|search|coverage|covered|price|cost|pricing)\b.*$",
+            "",
+            value,
+        ).strip()
         value = re.sub(r"^(?:(?:my|new|plan)\s+)+", "", value).strip()
         if value:
             return value
@@ -1383,6 +1426,9 @@ def _pending_drug_name_confirmed(pending_name: str, session_context: dict[str, A
     resolved = session_context.get("resolvedDrugSelections")
     if isinstance(resolved, dict) and isinstance(resolved.get(pending), dict):
         return bool(resolved[pending].get("drugId"))
+
+    if not _confirmed_drug_ids(session_context):
+        return False
 
     scalar_values = [
         str(session_context.get("drugName") or ""),

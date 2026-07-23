@@ -348,6 +348,13 @@ COVERAGE_PROFILES = {
             "drugName": "Amphetamine-Dextroamphetamine",
         },
     },
+    "54092-0383-01": {
+        "coverageDisplay": "Covered - Tier 4 (Non-Preferred Brand) - Quantity Limits Apply",
+        "tierCode": "TIER_4:Non-Preferred Brand",
+        "tierDescription": "TIER_4:Non-Preferred Brand",
+        "pricing": {"1043320740": 5.15, "1629409495": 5.85, "default": 5.15},
+        "quantityLimitDetail": "Limited to Quantity 30 per 30 Days",
+    },
     "00071-0155-23": {
         "coverageDisplay": "Covered - Tier 3 (Preferred Brand)",
         "tierCode": "TIER_3:Preferred Brand",
@@ -356,6 +363,13 @@ COVERAGE_PROFILES = {
         "quantityLimitDetail": "",
     },
     "00003-0893-21": {
+        "coverageDisplay": "Covered - Tier 3 (Preferred Brand)",
+        "tierCode": "TIER_3:Preferred Brand",
+        "tierDescription": "TIER_3:Preferred Brand",
+        "pricing": {"default": None},
+        "quantityLimitDetail": "",
+    },
+    "00003-0894-21": {
         "coverageDisplay": "Covered - Tier 3 (Preferred Brand)",
         "tierCode": "TIER_3:Preferred Brand",
         "tierDescription": "TIER_3:Preferred Brand",

@@ -123,6 +123,64 @@ def _u65_context(
     return context
 
 
+def _u65_pharmacy_selection_context(
+    *,
+    drug_id: str,
+    drug_name: str,
+) -> dict:
+    options = [
+        {
+            "label": "RIVERCHASE PHARMACY - 3075 JOHN HAWKINS PKWY, HOOVER",
+            "value": "1306704382",
+            "sourceTool": "find_pharmacy",
+            "metadata": {
+                "pharmacyNpi": "1306704382",
+                "name": "RIVERCHASE PHARMACY",
+                "address": "3075 JOHN HAWKINS PKWY",
+                "city": "HOOVER",
+                "state": "AL",
+                "zip": "35244",
+            },
+        },
+        {
+            "label": "WALGREENS - 1801 MONTGOMERY HWY, HOOVER",
+            "value": "1629409495",
+            "sourceTool": "find_pharmacy",
+            "metadata": {
+                "pharmacyNpi": "1629409495",
+                "name": "WALGREENS",
+                "address": "1801 MONTGOMERY HWY",
+                "city": "HOOVER",
+                "state": "AL",
+                "zip": "35244",
+            },
+        },
+        {
+            "label": "COSTCO PHARMACY - 3650 GALLERIA CIR, HOOVER",
+            "value": "1043320740",
+            "sourceTool": "find_pharmacy",
+            "metadata": {
+                "pharmacyNpi": "1043320740",
+                "name": "COSTCO PHARMACY",
+                "address": "3650 GALLERIA CIR",
+                "city": "HOOVER",
+                "state": "AL",
+                "zip": "35244",
+            },
+        },
+    ]
+    context = _u65_context(drug_id=drug_id, drug_name=drug_name)
+    context.update(
+        {
+            "requestIntent": "pricing",
+            "pendingPharmacyZipCode": "35244",
+            "lastResponseOptions": options,
+            "optionHistory": {"find_pharmacy": options},
+        }
+    )
+    return context
+
+
 def test_langgraph_resolves_plan_name_once_before_inner_workflow():
     registry = MockFormularyRegistry()
     inner = FakeInnerWorkflow("Eliquis can be checked on the resolved U65 plan.")
@@ -521,6 +579,98 @@ def test_at_least_25_user_examples_follow_expected_next_step():
             for call in final_state["selected_tool_calls"]
             if str(final_state.get("service_type") or "").upper() == "O65"
         ), example["message"]
+
+
+def test_at_least_50_more_user_examples_follow_expected_next_step():
+    examples = [
+        ("Is Lipitor 10 mg covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Is Lipitor covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "coverage", "needs_input", "drug_id", "U65"),
+        ("Is Adderall XR 10 mg covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Is Adderall 10 mg covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "coverage", "needs_input", "drug_id", "U65"),
+        ("Is Adderall covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "coverage", "needs_input", "drug_id", "U65"),
+        ("Does Jardiance 25 mg need prior authorization?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "prior_authorization", "ok", None, "U65"),
+        ("Does Jardiance need PA?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "prior_authorization", "needs_input", "drug_id", "U65"),
+        ("PA required for Ozempic?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "prior_authorization", "ok", None, "U65"),
+        ("Does Lipitor have ST?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "step_therapy", "needs_input", "drug_id", "U65"),
+        ("QL for Adderall 10 mg?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "quantity_limit", "needs_input", "drug_id", "U65"),
+        ("What tier is Metformin?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "tier", "ok", None, "U65"),
+        ("What tier is Jardiance 25 mg?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "tier", "ok", None, "U65"),
+        ("What tier is Ozempic?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "tier", "ok", None, "U65"),
+        ("Does Ozempic injectable have restrictions?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Does the injectable form of Ozempic have any restrictions?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Coverage for Metformin", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Look up coverage for Jardiance 10 mg", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Can you check if Eliquis 2.5 mg is on formulary?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Are Jardiance 10 mg and Ozempic covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs", "check_drug_coverage", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Are Jardiance and Ozempic covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs"], "coverage", "needs_input", "drug_id", "U65"),
+        ("Are Eliquis 5 mg and Metformin covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs", "check_drug_coverage", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Are Eliquis and Jardiance covered?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs"], "coverage", "needs_input", "drug_id", "U65"),
+        ("Does Jardiance 10 mg and Ozempic require prior authorization?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs", "check_drug_coverage", "check_drug_coverage"], "prior_authorization", "ok", None, "U65"),
+        ("Do Lipitor 10 mg and Metformin have quantity limits?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs", "check_drug_coverage", "check_drug_coverage"], "quantity_limit", "ok", None, "U65"),
+        ("How much is Lipitor 10 mg?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "pricing", "needs_input", "zipcode", "U65"),
+        ("How much is Lipitor?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "pricing", "needs_input", "drug_id", "U65"),
+        ("How much is Adderall XR 10 mg?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs"], "pricing", "needs_input", "zipcode", "U65"),
+        ("How much are Lipitor 10 mg and Metformin 500 mg?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs"], "pricing", "needs_input", "zipcode", "U65"),
+        ("How much are Jardiance 10 mg and Ozempic?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "search_drugs"], "pricing", "needs_input", "zipcode", "U65"),
+        ("How much is Ozempic at Walgreens in 35244?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("How much is Lipitor 10 mg at Costco near 35244?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("Check Ozempic price near ZIP 35124", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("Compare Metformin prices at Costco and Walgreens in 35244", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy", "find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("Compare Jardiance 10 mg prices at CVS and Walgreens in 35244", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy", "find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("Which pharmacy is cheapest for Lipitor 10 mg near 35244?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("Which pharmacy is cheapest for Eliquis near 35244?", "Blue Standardized Bronze", None, ["get_plans", "search_drugs", "find_pharmacy"], "pricing", "needs_input", "drug_id", "U65"),
+        ("What is the price?", None, _u65_context(drug_id="00071-0155-23", drug_name="LIPITOR"), [], "pricing", "needs_input", "zipcode", "U65"),
+        ("How much is it at Walgreens?", None, _u65_context(drug_id="00071-0155-23", drug_name="LIPITOR"), [], "pricing", "needs_input", "zipcode", "U65"),
+        ("How much is it at Walgreens in 35244?", None, _u65_context(drug_id="00071-0155-23", drug_name="LIPITOR"), ["find_pharmacy"], "pricing", "needs_input", "pharmacy_npi", "U65"),
+        ("use Walgreens", None, _u65_pharmacy_selection_context(drug_id="00071-0155-23", drug_name="LIPITOR"), ["check_drug_coverage"], "pricing", "ok", None, "U65"),
+        ("use Costco pharmacy", None, _u65_pharmacy_selection_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL"), ["check_drug_coverage"], "pricing", "ok", None, "U65"),
+        ("Check Jardiance also", None, _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"), ["search_drugs"], "coverage", "needs_input", "drug_id", "U65"),
+        ("Check Jardiance 10 mg also", None, _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"), ["search_drugs", "check_drug_coverage"], "coverage", "ok", None, "U65"),
+        ("Now check Ozempic at a different pharmacy", None, _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"), ["search_drugs"], "coverage", "needs_input", "zipcode", "U65"),
+        ("Now check Ozempic at a different pharmacy in 35244", None, _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL", pharmacy_npi="1043320740"), ["search_drugs", "find_pharmacy"], "coverage", "needs_input", "pharmacy_npi", "U65"),
+        ("My plan changed to Blue Value Gold. Check Metformin.", None, _u65_context(drug_id="62756-0142-01", drug_name="METFORMIN HCL"), ["get_plans"], "coverage", "needs_input", "plan_code", "U65"),
+        ("Use my new Blue Advantage Complete plan for Eliquis 5 mg", None, _u65_context(drug_id="00003-0893-21", drug_name="ELIQUIS"), ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "O65"),
+        ("Is Eliquis 5 mg covered?", "Blue Advantage Complete", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "O65"),
+        ("What tier is Ozempic?", "Blue Advantage Complete", None, ["get_plans", "search_drugs", "check_drug_coverage"], "tier", "ok", None, "O65"),
+        ("Does Ozempic require prior authorization?", "Blue Advantage Complete", None, ["get_plans", "search_drugs", "check_drug_coverage"], "prior_authorization", "ok", None, "O65"),
+        ("Does Ozempic have quantity limits?", "Blue Advantage Complete", None, ["get_plans", "search_drugs", "check_drug_coverage"], "quantity_limit", "ok", None, "O65"),
+        ("Is Metformin covered?", "Blue Advantage Complete", None, ["get_plans", "search_drugs", "check_drug_coverage"], "coverage", "ok", None, "O65"),
+        ("How much is Metformin?", "Blue Advantage Complete", None, ["get_plans"], "pricing", "unsupported", None, "O65"),
+        ("Compare prices for Metformin at Costco and Walgreens", "Blue Advantage Complete", None, ["get_plans"], "pricing", "unsupported", None, "O65"),
+    ]
+
+    assert len(examples) >= 50
+    for index, (message, plan_name, context, tools, intent, status, field, service_type) in enumerate(examples, start=1):
+        registry = MockFormularyRegistry()
+        inner = DSPyAgenticWorkflow(
+            registry=registry,
+            intent_parser=StaticIntentParser(),
+            tool_planner=EmptyToolPlanner(),
+            response_synthesizer=EmptyResponseSynthesizer(),
+            max_tool_rounds=4,
+        )
+        workflow = DrugCoverageGraphWorkflow(inner_workflow=inner, registry=registry)
+        final_state = workflow.invoke(
+            {
+                "session_id": f"more-example-audit-{index}",
+                "question": message,
+                "plan_name": plan_name,
+                "benefit_year": 2026,
+                "session_context": dict(context or {}),
+            }
+        )
+        response = response_from_final_state(final_state, trace_id=f"more-example-audit-{index}")
+
+        assert [call["tool"] for call in final_state["selected_tool_calls"]] == tools, message
+        assert final_state["intent"] == intent, message
+        assert response.status == status, message
+        assert response.clarification_field == field, message
+        assert str(final_state.get("service_type") or response.service_type or "").upper() == service_type, message
+        if service_type == "O65":
+            assert all(
+                "pharmacyNpi" not in (call.get("args") or {})
+                for call in final_state["selected_tool_calls"]
+            ), message
 
 
 def test_o65_pricing_is_blocked_without_calling_inner_workflow():
