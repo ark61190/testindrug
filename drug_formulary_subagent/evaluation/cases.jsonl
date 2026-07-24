@@ -1,0 +1,8 @@
+{"message": "Is Jardiance covered?", "intent": "coverage", "drugs": ["Jardiance"]}
+{"message": "What tier is Eliquis?", "intent": "tier", "drugs": ["Eliquis"]}
+{"message": "Compare Jardiance 10 mg and Eliquis 5 mg at CVS and Walgreens near 35244", "intent": "pricing", "drugs": ["Jardiance", "Eliquis"], "pharmacies": ["CVS", "Walgreens"], "zip": "35244"}
+{"message": "Does Ozempic require prior authorization?", "intent": "prior_authorization", "drugs": ["Ozempic"]}
+{"message": "Check Metformin also", "request_type": "extend_existing_request", "drugs": ["Metformin"]}
+{"message": "How about Walgreens instead?", "request_type": "modify_existing_request", "pharmacies": ["Walgreens"]}
+{"message": "35244", "request_type": "clarification_answer", "zip": "35244"}
+{"message": "What does prior authorization mean?", "intent": "explain_term"}
