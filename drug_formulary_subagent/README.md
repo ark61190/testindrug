@@ -93,3 +93,12 @@ await clear_drug_formulary_session(session_id=page_session_id)
 
 Public output deliberately excludes raw coverage payloads and all internal IDs.
 See `docs/ARCHITECTURE.md` for lifecycle and deployment constraints.
+
+## Java MCP JSON-RPC wiring
+
+Set `JAVA_MCP_URL` to the Java controller's JSON-RPC endpoint, normally
+`http://localhost:8080/mcp`. The Python subagent performs `initialize`,
+`notifications/initialized`, `tools/list`, and then `tools/call`. It validates
+each call against the live tool schema returned by Java. See
+`docs/JAVA_MCP_WIRING.md` for the request envelopes and the required two-line
+`get_plans` Java correction.
