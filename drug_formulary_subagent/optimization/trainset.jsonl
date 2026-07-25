@@ -1,0 +1,3 @@
+{"message":"Show me the coverage results for Lipitor","state":{},"expected":{"request_type":"new_request","intent":"coverage","drugs":[{"name":"Lipitor","strength":null,"form":null}]}}
+{"message":"How much is Jardiance 10 mg at CVS?","state":{},"expected":{"request_type":"new_request","intent":"pricing","drugs":[{"name":"Jardiance","strength":"10 mg","form":null}],"pharmacy_names":["CVS"]}}
+{"message":"What tier is it?","state":{"active_drug_ids":["internal"]},"expected":{"request_type":"new_request","intent":"tier","drugs":[],"resolved_references":{"drug":"active"}}}

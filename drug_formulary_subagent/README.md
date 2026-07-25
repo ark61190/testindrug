@@ -48,7 +48,7 @@ The Python subagent exposes one operation: `query_drug_formulary`. The parent or
 
 ## Tests
 
-Tests use an in-memory fake Java MCP client, so AWS and Java are not required. Integration tests validate U65, O65, multi-drug, multi-pharmacy, ambiguous selection, mid-session reuse, and identifier provenance.
+Tests use an in-memory fake Java MCP client, so AWS and Java are not required. Integration tests validate U65, O65, multi-drug, multi-pharmacy, ambiguous selection, mid-session reuse, identifier provenance, strict drug extraction, and DSPy plan validation.
 
 ## Expanded flow verification
 
@@ -57,12 +57,12 @@ parser, API, selection, and provenance tests. See `docs/TEST_MATRIX.md`.
 
 ```bash
 pytest -q
-# 67 passed
+# 113 passed
 ```
 
-## Mid-session session context
+## Private mid-session context
 
-The API and FastMCP tool return `session_context` with the resolved plan, active drug IDs, complete cached coverage details, selected pharmacies, pricing by pharmacy, and pending input. Coverage-only U65 requests use `DEFAULT_U65_PHARMACY_NPI` and do not call the pharmacy-search tool. ZIP and pharmacy selection are collected only for price/cost intents.
+The API and FastMCP public response excludes `session_context`, raw tool payloads, and internal IDs. The subagent stores resolved plan, active drugs, cached coverage, pharmacies, prices, and pending input privately in memory under `session_id`. Coverage-only U65 requests use `DEFAULT_U65_PHARMACY_NPI` and do not call the pharmacy-search tool. ZIP and pharmacy selection are collected only for price/cost intents.
 
 Configure the default U65 coverage NPI in `.env`:
 
@@ -102,3 +102,9 @@ Set `JAVA_MCP_URL` to the Java controller's JSON-RPC endpoint, normally
 each call against the live tool schema returned by Java. See
 `docs/JAVA_MCP_WIRING.md` for the request envelopes and the required two-line
 `get_plans` Java correction.
+
+## Expanded DSPy usage
+
+DSPy is now used for intent classification, entity extraction, follow-up resolution, drug-name repair, advisory tool planning, clarification wording, sanitized error recovery, tool-result interpretation, and grounded final responses. Python validates every proposed plan against the live Java `tools/list` schema and remains authoritative for session mutation, business policy, identifier provenance, and MCP execution.
+
+See `docs/EXPANDED_DSPY_ARCHITECTURE.md`. An offline `MIPROv2` compilation example and starter trainset are under `optimization/`.

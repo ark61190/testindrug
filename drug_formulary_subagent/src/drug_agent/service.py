@@ -5,7 +5,13 @@ import re
 import uuid
 from typing import Any
 
-from .dspy_modules import RequestInterpreter, ResponseSynthesizer
+from .dspy_modules import (
+    ClarificationGenerator,
+    ErrorRecoveryAdvisor,
+    RequestInterpreter,
+    ResponseSynthesizer,
+    ToolPlanAdvisor,
+)
 from .mcp.provenance import ProvenanceRegistry
 from .models import (
     PendingSelection,
@@ -49,6 +55,9 @@ class DrugAgentService:
         *,
         interpreter=None,
         synthesizer=None,
+        planner=None,
+        clarification_generator=None,
+        error_recovery=None,
         sessions=None,
         default_radius: int = 5,
         default_u65_pharmacy_npi: str = "1234567890",
@@ -56,6 +65,9 @@ class DrugAgentService:
         self.mcp = mcp
         self.interpreter = interpreter or RequestInterpreter()
         self.synthesizer = synthesizer or ResponseSynthesizer()
+        self.planner = planner or ToolPlanAdvisor()
+        self.clarification_generator = clarification_generator or ClarificationGenerator()
+        self.error_recovery = error_recovery or ErrorRecoveryAdvisor()
         self.sessions = sessions or InMemorySessionStore()
         self.default_radius = default_radius
         self.default_u65_pharmacy_npi = default_u65_pharmacy_npi
@@ -89,6 +101,9 @@ class DrugAgentService:
             state["response_hints"] = tools.get("x-response-hints", [])
             parsed = self.interpreter(request.message, state)
             state["parsed"] = parsed.model_dump()
+            # DSPy may propose a plan, but Python validates it against the live
+            # tools/list catalog. The deterministic workflow remains authoritative.
+            state["dspy_tool_plan"] = self.planner.propose(parsed, state, tools)
 
             if parsed.intent == "explain_term":
                 answer = self._explain_term(request.message)
@@ -171,11 +186,17 @@ class DrugAgentService:
                 session_context=self._session_context(state),
             )
         except Exception as exc:
-            state.update(status="error", error_code="SUBAGENT_ERROR", error_message=str(exc))
+            recovery = self.error_recovery.advise(
+                "formulary_workflow",
+                {"code": "SUBAGENT_ERROR", "message": str(exc), "recoverable": False},
+            )
+            safe_answer = recovery.get("user_message") if recovery.get("action") == "ask_clarification" else None
+            safe_answer = safe_answer or "I could not complete the formulary lookup because a required service call failed."
+            state.update(status="error", error_code="SUBAGENT_ERROR", error_message=str(exc), recovery_action=recovery.get("action"))
             await self.sessions.save(request.session_id, state)
             return QueryResponse(
                 status="error",
-                answer="I could not complete the formulary lookup because a required service call failed.",
+                answer=safe_answer,
                 error_code="SUBAGENT_ERROR",
                 trace_id=trace_id,
                 session_context=self._session_context(state),
@@ -622,9 +643,14 @@ class DrugAgentService:
     async def _needs_input(self, state: dict[str, Any], trace_id: str) -> QueryResponse:
         await self.sessions.save(state["session_id"], state)
         pending = PendingSelection.model_validate(state["pending_selection"])
+        answer = self.clarification_generator(
+            state.get("latest_message", ""),
+            state["pending_selection"],
+            pending.prompt,
+        )
         return QueryResponse(
             status="needs_input",
-            answer=pending.prompt,
+            answer=answer,
             request_type=state.get("parsed", {}).get("request_type"),
             intent=state.get("intent"),
             service_type=(state.get("plan") or {}).get("service_type"),

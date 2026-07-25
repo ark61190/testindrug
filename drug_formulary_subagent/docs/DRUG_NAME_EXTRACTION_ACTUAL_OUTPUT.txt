@@ -1,0 +1,12 @@
+{'message': 'Show me the coverage results for Lipitor?', 'intent': 'coverage', 'drugs': [{'name': 'Lipitor', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'Give me coverage details for Jardiance.', 'intent': 'coverage', 'drugs': [{'name': 'Jardiance', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'Tell me whether Eliquis is covered.', 'intent': 'coverage', 'drugs': [{'name': 'Eliquis', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'Can you look up Ozempic for me?', 'intent': 'coverage', 'drugs': [{'name': 'Ozempic', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'Show coverage for Lipitor and Metformin.', 'intent': 'coverage', 'drugs': [{'name': 'Lipitor', 'strength': None, 'form': None}, {'name': 'Metformin', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'Check Jardiance 10 mg and Eliquis 5 mg.', 'intent': 'coverage', 'drugs': [{'name': 'Jardiance', 'strength': '10 mg', 'form': None}, {'name': 'Eliquis', 'strength': '5 mg', 'form': None}], 'pharmacies': []}
+{'message': 'Give me details for Jardiance 10 mg.', 'intent': 'coverage', 'drugs': [{'name': 'Jardiance', 'strength': '10 mg', 'form': None}], 'pharmacies': []}
+{'message': 'How much is Ozempic 0.5 mg at CVS?', 'intent': 'pricing', 'drugs': [{'name': 'Ozempic', 'strength': '0.5 mg', 'form': None}], 'pharmacies': ['CVS']}
+{'message': 'Could you show me formulary information about Lipitor?', 'intent': 'coverage', 'drugs': [{'name': 'Lipitor', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'What tier is Lipitor?', 'intent': 'tier', 'drugs': [{'name': 'Lipitor', 'strength': None, 'form': None}], 'pharmacies': []}
+{'message': 'Please show me the coverage details for Atorvastatin 20 mg tablet.', 'intent': 'coverage', 'drugs': [{'name': 'Atorvastatin', 'strength': '20 mg', 'form': 'tablet'}], 'pharmacies': []}
+{'message': 'Tell me the price of Eliquis 5 mg at Walgreens.', 'intent': 'pricing', 'drugs': [{'name': 'Eliquis', 'strength': '5 mg', 'form': None}], 'pharmacies': ['Walgreens']}
