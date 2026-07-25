@@ -45,3 +45,23 @@ message
 ## DSPy optimization
 
 `optimization/compile_dspy.py` demonstrates offline `MIPROv2` compilation. Compilation must happen outside request handling. Review and version the resulting artifact before deployment.
+
+## Response-context propagation update
+
+The service now passes the actual latest user message and Java MCP `x-response-hints`
+to `ResponseSynthesizer` for both newly retrieved results and cached coverage follow-ups.
+This replaces the previous placeholder invocation that supplied an empty message and
+an empty hints list.
+
+```python
+answer = self._answer_for_intent(
+    parsed.intent,
+    results,
+    message=request.message,
+    hints=state.get("response_hints", []),
+)
+```
+
+The grounded DSPy response writer can therefore preserve the user's requested focus
+and follow Java-provided presentation rules, while Python continues to supply only
+validated results.

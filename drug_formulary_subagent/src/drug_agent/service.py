@@ -138,7 +138,12 @@ class DrugAgentService:
             # Reuse stored facts for a follow-up with no newly named drug.
             cached = self._cached_followup_results(state, parsed.intent)
             if cached is not None and parsed.intent not in PRICE_INTENTS:
-                answer = self._answer_for_intent(parsed.intent, cached)
+                answer = self._answer_for_intent(
+                    parsed.intent,
+                    cached,
+                    message=request.message,
+                    hints=state.get("response_hints", []),
+                )
                 state.update(status="completed", answer=answer, coverage_results=cached)
                 await self.sessions.save(request.session_id, state)
                 return QueryResponse(
@@ -172,7 +177,12 @@ class DrugAgentService:
                 await self._coverage_batch(state, pricing=False)
                 results = state["coverage_results"]
 
-            answer = self._answer_for_intent(parsed.intent, results)
+            answer = self._answer_for_intent(
+                parsed.intent,
+                results,
+                message=request.message,
+                hints=state.get("response_hints", []),
+            )
             state.update(status="completed", answer=answer)
             await self.sessions.save(request.session_id, state)
             return QueryResponse(
@@ -555,7 +565,14 @@ class DrugAgentService:
         cached = [contexts[x].get("coverage") for x in active_ids if contexts.get(x, {}).get("coverage")]
         return cached or None
 
-    def _answer_for_intent(self, intent: str, results: list[dict[str, Any]]) -> str:
+    def _answer_for_intent(
+        self,
+        intent: str,
+        results: list[dict[str, Any]],
+        *,
+        message: str = "",
+        hints: list[str] | None = None,
+    ) -> str:
         if intent == "tier":
             return "\n".join(
                 f"{self._display_drug(r)}: {r.get('tierDescription') or r.get('tierCode') or 'Tier information is not available'}."
@@ -598,7 +615,7 @@ class DrugAgentService:
                     + "."
                 )
             return "\n".join(lines) + self._disclaimer()
-        return self.synthesizer("", results, [])
+        return self.synthesizer(message, results, list(hints or []))
 
     def _apply_numeric_selections(self, state: dict[str, Any], numbers: list[int]) -> None:
         pending = state["pending_selection"]
